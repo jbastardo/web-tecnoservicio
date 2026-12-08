@@ -2,8 +2,9 @@ import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
 import { initialAdminUsers } from "@/lib/serverStorage";
 import { AdminUser } from "@/types";
+import { SESSION_COOKIE, verifyAdminSessionToken } from "@/lib/totp";
 
-export const SESSION_COOKIE = "onprotec_admin_session";
+export { SESSION_COOKIE };
 
 export async function getAuthenticatedAdmin(): Promise<AdminUser | null> {
   try {
@@ -11,9 +12,11 @@ export async function getAuthenticatedAdmin(): Promise<AdminUser | null> {
     const sessionVal = cookieStore.get(SESSION_COOKIE)?.value;
     if (!sessionVal) return null;
 
-    const parsed = JSON.parse(Buffer.from(sessionVal, "base64").toString("utf-8"));
+    const verified = verifyAdminSessionToken(sessionVal);
+    if (!verified) return null;
+
     const found = initialAdminUsers.find(
-      (u) => Number(u.id) === Number(parsed.id) && u.isActive
+      (u) => Number(u.id) === Number(verified.id) && u.isActive
     );
     return found || null;
   } catch {
