@@ -596,6 +596,15 @@ export default function HomePage() {
             <ThemeToggle />
 
             <Link
+              href="/portal"
+              className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#2a285c] dark:text-slate-100 bg-orange-50 hover:bg-orange-100 dark:bg-slate-800 dark:hover:bg-slate-700 px-3.5 py-2 rounded-full border border-[#f4730a]/40 transition-all shadow-sm"
+              title="Acceder al Portal de Participantes"
+            >
+              <Users className="w-3.5 h-3.5 text-[#f4730a]" />
+              <span>Mi Portal</span>
+            </Link>
+
+            <Link
               href="/admin"
               className="inline-flex items-center gap-1.5 text-xs font-extrabold text-white bg-[#2a285c] hover:bg-[#1f1d47] px-3.5 py-2 rounded-full transition-all shadow-sm"
               title="Panel Administrativo"
@@ -2501,6 +2510,13 @@ export default function HomePage() {
 
             {/* Acciones */}
             <div className="mt-5 space-y-2">
+              <Link
+                href={`/portal${form.email ? `?email=${encodeURIComponent(form.email.trim())}` : ""}`}
+                className="w-full py-3 px-4 rounded-xl bg-[#2a285c] hover:bg-[#1f1d47] text-white font-bold text-xs flex items-center justify-center gap-2 shadow-md transition cursor-pointer keep-white"
+              >
+                <Users className="w-4 h-4 text-[#f4730a]" />
+                <span>Acceder a Mi Portal del Participante (Estatus, Pagos y Materiales)</span>
+              </Link>
               <a
                 href={buildOnprotecWhatsAppUrl(
                   `Hola equipo de OnProtec, acabo de completar mi ${

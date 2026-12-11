@@ -1,9 +1,17 @@
 import { NextResponse } from "next/server";
 import { pabiloService } from "@/services/pabiloService";
-import { initialRegistrations, persistDataset } from "@/lib/serverStorage";
+import {
+  initialRegistrations,
+  persistDataset,
+  syncDatasetFromDiskIfNewer,
+} from "@/lib/serverStorage";
+
+export const dynamic = "force-dynamic";
 
 export async function POST(request: Request) {
   try {
+    syncDatasetFromDiskIfNewer();
+
     const rawBody = await request.text();
     const signature = request.headers.get("x-pabilo-signature") || "";
 
@@ -13,24 +21,35 @@ export async function POST(request: Request) {
     }
 
     const payload = JSON.parse(rawBody);
-    const { transactionId, reference, status, amount } = payload;
+    const { transactionId, reference, status } = payload;
 
-    // Buscar inscripción por referencia o ID
+    // Buscar inscripción activa por referencia o ID de transacción Pabilo
     const reg = initialRegistrations.find(
-      (r) => r.paymentReference === reference || r.pabiloTransactionId === transactionId
+      (r) =>
+        !r.deletedAt &&
+        ((reference && r.paymentReference === reference) ||
+          (transactionId && r.pabiloTransactionId === transactionId))
     );
 
     if (reg) {
+      const nowIso = new Date().toISOString();
       reg.pabiloStatus = status === "approved" ? "approved" : "rejected";
+      if (transactionId && !reg.pabiloTransactionId) {
+        reg.pabiloTransactionId = String(transactionId);
+      }
       if (status === "approved") {
         reg.isPaid = true;
-        reg.paymentDate = new Date().toISOString();
+        reg.paymentDate = reg.paymentDate || nowIso;
+        if (!reg.paymentMethod || /sin especificar/i.test(reg.paymentMethod)) {
+          reg.paymentMethod = "Binance (Pabilo)";
+        }
         if (reg.status === "Inscrito") {
           reg.status = "Confirmado";
-          reg.confirmationDate = new Date().toISOString();
+          reg.confirmationDate = nowIso;
         }
       }
-      reg.updatedAt = new Date().toISOString();
+      reg.updatedAt = nowIso;
+      await persistDataset();
     }
 
     return NextResponse.json({

@@ -1,14 +1,43 @@
 import { NextResponse } from "next/server";
-import { initialTrainings, initialParticipants, initialRegistrations, emptyDashboardMetrics } from "@/lib/serverStorage";
+import {
+  initialTrainings,
+  initialParticipants,
+  initialRegistrations,
+  syncDatasetFromDiskIfNewer,
+} from "@/lib/serverStorage";
+import { getAuthenticatedAdmin } from "@/lib/adminAuth";
+import { computePaymentReconciliation, roundUsd } from "@/lib/paymentReconciliation";
 
-export async function GET() {
+export const dynamic = "force-dynamic";
+
+export async function GET(request: Request) {
   try {
-    const activeRegistrations = initialRegistrations.filter((r) => !r.deletedAt);
+    syncDatasetFromDiskIfNewer();
+
+    const { searchParams } = new URL(request.url);
+    const trainingIdParam = searchParams.get("trainingId");
+    const parsedTrainingId =
+      trainingIdParam && trainingIdParam !== "all" ? parseInt(trainingIdParam, 10) : null;
+    const trainingIdFilter =
+      parsedTrainingId && Number.isFinite(parsedTrainingId) ? parsedTrainingId : null;
+
+    const adminUser = await getAuthenticatedAdmin();
+
+    const activeRegistrations = initialRegistrations.filter((r) => {
+      if (r.deletedAt) return false;
+      if (trainingIdFilter && Number(r.trainingId) !== trainingIdFilter) return false;
+      return true;
+    });
     const activeParticipants = initialParticipants.filter((p) => !p.deletedAt);
+    const scopedTrainings = trainingIdFilter
+      ? initialTrainings.filter((t) => Number(t.id) === trainingIdFilter)
+      : initialTrainings;
 
     // 1. Tasa de Asistencia vs. Inscripción
     const totalRegistered = activeRegistrations.length;
-    const totalConfirmed = activeRegistrations.filter((r) => ["Confirmado", "Asistió"].includes(r.status)).length;
+    const totalConfirmed = activeRegistrations.filter((r) =>
+      ["Confirmado", "Asistió"].includes(r.status)
+    ).length;
     const totalAttended = activeRegistrations.filter((r) => r.status === "Asistió").length;
     const totalNoShow = activeRegistrations.filter((r) => r.status === "No Asistió").length;
 
@@ -16,15 +45,27 @@ export async function GET() {
     const noShowRatePercent = noShowBase > 0 ? (totalNoShow / noShowBase) * 100 : 0;
     const attendanceRatePercent = noShowBase > 0 ? (totalAttended / noShowBase) * 100 : 0;
 
-    // 2. ROI de Capacitación
-    const totalRevenue = activeRegistrations
-      .filter((r) => r.isPaid)
-      .reduce((acc, r) => acc + (r.amount || 0), 0);
+    // 4. Conciliación Real de Pagos (Motor Único: Pabilo Automático vs. Pagos Manuales vs. Pendientes Reales)
+    const paymentStatus = computePaymentReconciliation(
+      activeRegistrations,
+      initialTrainings,
+      activeParticipants,
+      {
+        includeParticipantRecords: Boolean(adminUser),
+        trainingIdFilter,
+      }
+    );
 
-    const totalAdCosts = initialTrainings.reduce((acc, t) => acc + (t.adCosts || 0), 0);
-    const totalAssociatedCosts = initialTrainings.reduce((acc, t) => acc + (t.associatedCosts || 0), 0);
-    const totalCosts = totalAdCosts + totalAssociatedCosts;
-    const netProfit = totalRevenue - totalCosts;
+    // 2. ROI de Capacitación (100% alineado con la recaudación real conciliada)
+    const totalRevenue = paymentStatus.totalCollected;
+    const totalAdCosts = roundUsd(
+      scopedTrainings.reduce((acc, t) => acc + (Number(t.adCosts) || 0), 0)
+    );
+    const totalAssociatedCosts = roundUsd(
+      scopedTrainings.reduce((acc, t) => acc + (Number(t.associatedCosts) || 0), 0)
+    );
+    const totalCosts = roundUsd(totalAdCosts + totalAssociatedCosts);
+    const netProfit = roundUsd(totalRevenue - totalCosts);
     const roiPercent = totalCosts > 0 ? (netProfit / totalCosts) * 100 : 0;
 
     // 3. Mapa de Fidelización
@@ -35,17 +76,19 @@ export async function GET() {
       totalParticipants > 0 ? (prospectsCount / totalParticipants) * 100 : 0;
 
     const participantRegistrationCounts = new Map<number, number>();
-    activeRegistrations.forEach((r) => {
-      participantRegistrationCounts.set(
-        r.participantId,
-        (participantRegistrationCounts.get(r.participantId) || 0) + 1
-      );
-    });
+    initialRegistrations
+      .filter((r) => !r.deletedAt)
+      .forEach((r) => {
+        participantRegistrationCounts.set(
+          Number(r.participantId),
+          (participantRegistrationCounts.get(Number(r.participantId)) || 0) + 1
+        );
+      });
 
     let recurringCount = 0;
     let recurringWithoutPurchases = 0;
     activeParticipants.forEach((p) => {
-      const count = participantRegistrationCounts.get(p.id) || 0;
+      const count = participantRegistrationCounts.get(Number(p.id)) || 0;
       if (count > 1) {
         recurringCount++;
         if (!p.hasStorePurchases) {
@@ -56,21 +99,6 @@ export async function GET() {
 
     const recurringWithoutPurchasesPercent =
       recurringCount > 0 ? (recurringWithoutPurchases / recurringCount) * 100 : 0;
-
-    // 4. Estado de Pagos
-    const totalBilledExpected = activeRegistrations.reduce((acc, r) => acc + (r.amount || 0), 0);
-    const totalCollectedPabilo = activeRegistrations
-      .filter((r) => r.isPaid && r.pabiloStatus === "approved")
-      .reduce((acc, r) => acc + (r.amount || 0), 0);
-    const totalCollectedManual = activeRegistrations
-      .filter((r) => r.isPaid && r.pabiloStatus !== "approved")
-      .reduce((acc, r) => acc + (r.amount || 0), 0);
-    const totalPending = activeRegistrations
-      .filter((r) => !r.isPaid)
-      .reduce((acc, r) => acc + (r.amount || 0), 0);
-
-    const pabiloApprovedCount = activeRegistrations.filter((r) => r.pabiloStatus === "approved").length;
-    const pendingCount = activeRegistrations.filter((r) => !r.isPaid).length;
 
     const metrics = {
       attendanceRate: {
@@ -97,17 +125,18 @@ export async function GET() {
         recurringParticipantsCount: recurringCount,
         recurringWithoutPurchasesPercent,
       },
-      paymentStatus: {
-        totalBilledExpected,
-        totalCollectedPabilo,
-        totalCollectedManual,
-        totalPending,
-        pabiloApprovedCount,
-        pendingCount,
-      },
+      paymentStatus,
+      generatedAt: new Date().toISOString(),
     };
 
-    return NextResponse.json({ success: true, data: metrics });
+    return NextResponse.json(
+      { success: true, data: metrics },
+      {
+        headers: {
+          "Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate",
+        },
+      }
+    );
   } catch (error: any) {
     return NextResponse.json({ success: false, error: error.message }, { status: 500 });
   }

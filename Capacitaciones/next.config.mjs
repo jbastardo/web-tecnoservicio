@@ -69,6 +69,16 @@ const nextConfig = {
         destination: "/",
         permanent: false,
       },
+      {
+        source: "/mi-cuenta",
+        destination: "/portal",
+        permanent: false,
+      },
+      {
+        source: "/participante",
+        destination: "/portal",
+        permanent: false,
+      },
     ];
   },
 };

@@ -421,3 +421,57 @@ Para erradicar por completo la pérdida de capacitaciones, preguntas personaliza
      4. **`👑 Cliente · ⚠️ N falta(s)`** (comprador con inasistencia previa; reconfirmar antes de ceder).
      5. **`⚠️ Incumplido (1 falta)`** y **`🚫 Reincidente (2+ faltas)`** (alerta visual con detalle de eventos faltados para ceder su cupo gratuito a un Nuevo Prospecto o Cliente Fiel).
    * Visible mediante badges y filtros dedicados en `/admin/inscripciones` (incluyendo botón **`🎯 Priorizar Cupos`** para ordenar los 40 pretendientes antes de reconfirmar), `/admin/checkin` y `/admin/participantes` (pestaña `⚠️ Incumplidos`).
+
+---
+
+## 15. Portal de Participantes (`/portal`), Comprobantes y Materiales Complementarios (Diciembre 2026)
+
+Para permitir a los clientes participantes autogestionar sus solicitudes, comprobantes de pago, materiales técnicos e historial de asistencia sin exponer datos internos del CRM ni de la sala administrativa:
+
+1. **Autenticación Independiente de Participantes (`src/lib/participantAuth.ts` & `/api/portal/auth`):**
+   * **Cookie HTTP-only Firmada (`onprotec_participant_session`):** Firma HMAC-SHA256 con TTL de 14 días, separada completamente de la sesión administrativa.
+   * **Hashing Seguro:** Contraseñas almacenadas con `crypto.scryptSync` + salt aleatorio de 16 bytes (`portal_password_hash`) y comparación en tiempo constante (`timingSafeEqual`). Nunca se expone el hash en APIs públicas o administrativas (`sanitizeParticipantForPortal` / `sanitizeParticipantForAdmin`).
+   * **Activación Primera Vez (Usuarios Históricos o Recién Inscritos):** Quienes ya tienen una inscripción registrada en OnProtec pero aún no tienen contraseña activan su acceso en la pestaña **"Activar Cuenta (1ra vez)"** validando su correo + dígitos de su Cédula/RIF o teléfono WhatsApp registrado (`matchesParticipantIdentity`).
+   * **Rate Limiting y Soporte:** Límite de 10 intentos fallidos cada 15 minutos por IP + correo. Desde `/admin/participantes`, el equipo administrativo puede restablecer la clave de un cliente (`resetPortalPassword: true`), quedando registrado en `auditLogs` (`PORTAL_PASSWORD_RESET`).
+
+2. **Portal Widescreen del Participante (`src/app/portal/page.tsx` & `/api/portal/me`):**
+   * **Estatus de Solicitudes & Privacidad de Sede:** En cursos gratuitos (`isFree = true`), muestra claramente el estado (`En Preselección`, `Lista de Espera`, `Confirmado`, `Asistió`, `No Asistió`) y **oculta la dirección física exacta** de Torre América hasta que el cupo pase a `Confirmado` o `Asistió`.
+   * **Subida / Actualización de Comprobantes y Cambio de Método de Pago (`/api/portal/payments`):**
+     * **Bloqueo Estricto para Pagos Autovalidados:** Si una inscripción ya fue validada automáticamente (Binance Pay vía Pabilo) o aprobada por Finanzas (`isPaid === true` o `pabiloStatus === "approved"`), **no** permite ni solicita subir comprobantes.
+     * **Pagos Pendientes o Manuales:** Permite cambiar el método de pago (por ejemplo, de *Efectivo en Tienda* a *Pago Móvil*, *Zelle USD*, *Transferencia Bancaria Bs* o *Binance (Pabilo)*), consultar en vivo la tasa BCV, adjuntar/reemplazar el archivo comprobante (PNG, JPG, WEBP o PDF hasta 10 MB en `<DATA_DIR>/payment-proofs/<registrationId>/`), o validar en tiempo real con Pabilo sin adjuntar captura.
+     * Los comprobantes quedan protegidos en `/api/portal/payment-proofs/[registrationId]/[fileName]` (solo visibles para administradores o el participante dueño) y conservan `paymentProofUpdatedAt` + `paymentProofHistory`.
+   * **Descarga de Materiales Complementarios:** Muestra presentaciones, guías PDF, ZIP o enlaces externos agrupados por capacitación, validando acceso según el nivel configurado (`attended_only`, `confirmed_and_attended`, `all_registered`).
+   * **Historial de Asistencia y Perfil:** Desglose de cursos asistidos (con fecha/hora `America/Caracas`, check-in y enlace a encuesta `/encuesta/[id]`), edición de datos básicos de contacto y cambio de contraseña.
+   * **Redirecciones Amigables (`next.config.mjs`):** `/mi-cuenta` y `/participante` redirigen hacia `/portal`.
+
+3. **Gestor de Materiales por Capacitación (`/admin/capacitaciones` & `/api/capacitaciones/materials`):**
+   * Nueva pestaña **5. Materiales** en el editor de capacitaciones para subir archivos al almacenamiento persistente (`<DATA_DIR>/materials/<trainingId>/`, hasta 25 MB) o registrar enlaces externos (Google Drive, YouTube, OneDrive), definir nivel de visibilidad y eliminar recursos.
+   * Las respuestas públicas de `GET /api/capacitaciones` exponen únicamente `materialsCount` para no filtrar URLs ni nombres de archivo a usuarios no autenticados; las descargas se validan en `/api/portal/materials/[trainingId]/[materialId]`.
+
+4. **Sincronización de Esquema (`src/db/schema.ts` & `src/lib/autoMigrate.ts`):**
+   * `trainings.materials` (`JSONB`), `participants.portal_password_hash` (`TEXT`), `participants.portal_activated_at` / `portal_last_login_at` (`TIMESTAMPTZ`), `registrations.payment_proof_updated_at` (`TIMESTAMPTZ`) y `registrations.payment_proof_history` (`JSONB`) con sentencias DDL `ADD COLUMN IF NOT EXISTS`.
+
+---
+
+## 16. Motor Único de Conciliación Real de Pagos (Sección 4 e Informes) & Singleton Persistente (Diciembre 2026)
+
+Para eliminar discrepancias entre los pagos reales de cada participante, la Sección 4 del Dashboard (`4. Conciliación Real de Pagos — Pabilo Pay vs. Manual`) y los reportes exportables (PDF/CSV):
+
+1. **Singleton Compartido `globalThis` + Sincronización Automática desde Disco (`src/lib/serverStorage.ts`):**
+   * En builds de producción de Next.js, cada ruta API empaquetaba su propia instancia en memoria de `serverStorage.ts`, causando que `/api/metrics` mantuviera cifras congeladas hasta reiniciar el contenedor.
+   * Ahora el dataset activo se almacena en `globalThis.__onprotecActiveDataset` (compartido por todas las rutas del proceso Node) y `syncDatasetFromDiskIfNewer()` sincroniza los arreglos *in-place* si el archivo persistente en disco tiene un `mtimeMs` más reciente. Además, `/api/pabilo/webhook` persiste inmediatamente con `persistDataset()` y `/api/metrics` opera con `export const dynamic = "force-dynamic"` y `Cache-Control: no-store`.
+
+2. **Motor Único de Conciliación (`src/lib/paymentReconciliation.ts`):**
+   * Utilizado simultáneamente por `GET /api/metrics`, el Dashboard (`/admin` Sección 4 y KPI 4) y el Centro de Reportes (`/admin/inscripciones`, PDF y CSV).
+   * Clasifica cada inscripción activa (`!deletedAt`) en categorías mutuamente excluyentes con cuadre matemático estricto:
+     * **`pabilo_auto`:** `isPaid === true && amount > 0 && pabiloStatus === "approved"`.
+     * **`manual_paid`:** `isPaid === true && amount > 0 && pabiloStatus !== "approved"` (normalizado por método: *Binance USDT Manual*, *Zelle USD*, *Efectivo Oficina/Tienda*, *Pago Móvil*, *Transferencia Bancaria*).
+     * **`pending_active`:** Únicamente inscripciones activas en cursos pagos (`!isPaid && amount > 0 && status !== "Cancelado" && status !== "No Asistió"`), diferenciando cuántas ya tienen comprobante adjunto por validar y cuántas están sin pago/efectivo en caja.
+     * **`unpaid_excluded`:** Inscripciones en cursos pagos marcadas como `No Asistió` o `Cancelado` sin cobro (se reportan aparte como referencia no cobrable, sin inflar el saldo "Pendiente por Cobrar").
+     * **`courtesy_zero`:** Becas o exonerados `$0` en cursos pagos.
+     * **`free`:** Inscripciones de capacitaciones gratuitas (`$0`), excluidas completamente de la cuenta de "Pendientes por Cobrar".
+   * **Coherencia Automática en `PATCH /api/inscripciones` y Edición de Formularios:** Al marcar `isPaid = true` desde cualquier modal o toggle rápido sin especificar `pabiloStatus`, se normaliza automáticamente a `"manual"` (preservando `"approved"` si ya fue validado por Pabilo) y al revertir a `isPaid = false` vuelve a `"pending"`.
+
+3. **Sección 4 Mejorada e Informe Real de Conciliación (`/admin` & `/admin/inscripciones`):**
+   * Selector por capacitación paga (global o por curso individual) directamente en la tarjeta de Sección 4, con conteo exacto de participantes en Pabilo vs. Manual, etiquetas de desglose por método de pago y barra de cuadre matemático verificable.
+   * Modal **Informe Real de Conciliación de Pagos** con 4 KPIs reales, tablas paralelas por método y por capacitación paga, auditoría nominal filtrable por participante (`Todos`, `Pabilo`, `Manual`, `Pendientes`, `No Asistió/Canc.`) y exportación a **CSV** e **Informe PDF** con sellos de tiempo en `America/Caracas` (UTC-4).

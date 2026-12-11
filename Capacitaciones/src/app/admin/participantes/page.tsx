@@ -18,6 +18,7 @@ import {
   AlertTriangle,
   Check,
   Send,
+  KeyRound,
 } from "lucide-react";
 import {
   formatCurrency,
@@ -131,6 +132,37 @@ export default function ParticipantesAdminPage() {
       notify("Error de red al guardar cambios");
     } finally {
       setSavingEdit(false);
+    }
+  };
+
+  const handleResetPortalPassword = async (p: any) => {
+    if (
+      !confirm(
+        `¿Restablecer la contraseña del Portal para ${p.name}? El participante deberá activar su cuenta nuevamente usando su cédula o WhatsApp.`
+      )
+    ) {
+      return;
+    }
+    try {
+      const res = await fetch("/api/participantes", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: p.id, resetPortalPassword: true }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        setParticipants((prev) =>
+          prev.map((item) => (item.id === p.id ? { ...item, ...data.data } : item))
+        );
+        if (selectedParticipant && selectedParticipant.id === p.id) {
+          setSelectedParticipant((prev: any) => ({ ...prev, ...data.data }));
+        }
+        notify(`Acceso al portal restablecido para ${p.name}.`);
+      } else {
+        notify(data.error || "No se pudo restablecer la clave.");
+      }
+    } catch {
+      notify("Error de conexión al restablecer clave del portal.");
     }
   };
 
@@ -569,10 +601,37 @@ export default function ParticipantesAdminPage() {
                     {selectedParticipant.cargo ? `(${selectedParticipant.cargo})` : ""} · Ciudad:{" "}
                     <span className="font-medium">{selectedParticipant.city || "Caracas"}</span>
                   </p>
+                  <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                        selectedParticipant.hasPortalAccount
+                          ? "bg-emerald-100 text-emerald-900 border-emerald-300 dark:bg-emerald-500/20 dark:text-emerald-300 dark:border-emerald-500/40"
+                          : "bg-slate-100 text-slate-600 border-slate-300 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700"
+                      }`}
+                    >
+                      <KeyRound className="w-3 h-3" />
+                      <span>
+                        {selectedParticipant.hasPortalAccount
+                          ? "Portal Activo"
+                          : "Portal Sin Activar"}
+                      </span>
+                    </span>
+                  </div>
                 </div>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {selectedParticipant.hasPortalAccount && (
+                  <button
+                    type="button"
+                    onClick={() => handleResetPortalPassword(selectedParticipant)}
+                    className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-500 text-amber-800 hover:text-white border border-amber-300 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/40 text-xs font-extrabold inline-flex items-center gap-1.5 transition cursor-pointer"
+                    title="Restablecer contraseña del portal del participante"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                    <span>Restablecer Clave Portal</span>
+                  </button>
+                )}
                 <a
                   href={buildParticipantWhatsAppUrl(
                     selectedParticipant.phone,

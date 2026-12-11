@@ -10,7 +10,12 @@ import {
   jsonb,
   index,
 } from "drizzle-orm/pg-core";
-import { FormQuestion, SurveyQuestion } from "@/types";
+import {
+  FormQuestion,
+  SurveyQuestion,
+  TrainingMaterial,
+  PaymentProofHistoryEntry,
+} from "@/types";
 
 // =============================================================================
 // TABLA 1: CAPACITACIONES / EVENTOS
@@ -49,6 +54,7 @@ export const trainings = pgTable(
     paymentMethods: jsonb("payment_methods").$type<string[]>().default([]).notNull(), // Métodos de pago expresados para el curso
     displayOrder: integer("display_order"), // Orden manual de visualización para los banners
     registrationOpen: boolean("registration_open").default(true).notNull(), // Habilita o pausa/oculta inscripciones
+    materials: jsonb("materials").$type<TrainingMaterial[]>().default([]).notNull(), // Materiales complementarios del curso
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
@@ -80,6 +86,9 @@ export const participants = pgTable(
     referralSource: varchar("referral_source", { length: 150 }), // ¿Cómo se enteró de la capacitación?
     allowsContact: boolean("allows_contact").default(true).notNull(), // Autorización contacto WhatsApp/Email
     notes: text("notes"),
+    portalPasswordHash: text("portal_password_hash"),
+    portalActivatedAt: timestamp("portal_activated_at", { withTimezone: true }),
+    portalLastLoginAt: timestamp("portal_last_login_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
@@ -115,6 +124,8 @@ export const registrations = pgTable(
     pabiloStatus: varchar("pabilo_status", { length: 50 }).default("pending").notNull(), // pending, approved, rejected, manual
     invoiceNumber: varchar("invoice_number", { length: 100 }), // Control Factura / Nota de Entrega
     paymentProofUrl: text("payment_proof_url"),
+    paymentProofUpdatedAt: timestamp("payment_proof_updated_at", { withTimezone: true }),
+    paymentProofHistory: jsonb("payment_proof_history").$type<PaymentProofHistoryEntry[]>().default([]).notNull(),
     paymentNotes: text("payment_notes"),
     specialNotes: text("special_notes"),
     experienceLevel: varchar("experience_level", { length: 150 }),

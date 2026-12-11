@@ -61,6 +61,7 @@ const ddlStatements = [
   `ALTER TABLE "trainings" ADD COLUMN IF NOT EXISTS "payment_methods" JSONB DEFAULT '[]'::jsonb;`,
   `ALTER TABLE "trainings" ADD COLUMN IF NOT EXISTS "display_order" INTEGER;`,
   `ALTER TABLE "trainings" ADD COLUMN IF NOT EXISTS "registration_open" BOOLEAN DEFAULT TRUE;`,
+  `ALTER TABLE "trainings" ADD COLUMN IF NOT EXISTS "materials" JSONB DEFAULT '[]'::jsonb;`,
 
   // 2. Tabla: Participants (Participantes)
   `CREATE TABLE IF NOT EXISTS "participants" (
@@ -87,6 +88,9 @@ const ddlStatements = [
   `ALTER TABLE "participants" ADD COLUMN IF NOT EXISTS "experience_level" VARCHAR(150);`,
   `ALTER TABLE "participants" ADD COLUMN IF NOT EXISTS "referral_source" VARCHAR(150);`,
   `ALTER TABLE "participants" ADD COLUMN IF NOT EXISTS "allows_contact" BOOLEAN DEFAULT TRUE;`,
+  `ALTER TABLE "participants" ADD COLUMN IF NOT EXISTS "portal_password_hash" TEXT;`,
+  `ALTER TABLE "participants" ADD COLUMN IF NOT EXISTS "portal_activated_at" TIMESTAMP WITH TIME ZONE;`,
+  `ALTER TABLE "participants" ADD COLUMN IF NOT EXISTS "portal_last_login_at" TIMESTAMP WITH TIME ZONE;`,
   `ALTER TABLE "participants" ALTER COLUMN "doc_number" DROP NOT NULL;`,
 
   // 3. Tabla: Registrations (Inscripciones)
@@ -128,6 +132,8 @@ const ddlStatements = [
   `ALTER TABLE "registrations" ADD COLUMN IF NOT EXISTS "check_in_at" TIMESTAMP WITH TIME ZONE;`,
   `ALTER TABLE "registrations" ADD COLUMN IF NOT EXISTS "reminder_sent_at" TIMESTAMP WITH TIME ZONE;`,
   `ALTER TABLE "registrations" ADD COLUMN IF NOT EXISTS "survey_sent_at" TIMESTAMP WITH TIME ZONE;`,
+  `ALTER TABLE "registrations" ADD COLUMN IF NOT EXISTS "payment_proof_updated_at" TIMESTAMP WITH TIME ZONE;`,
+  `ALTER TABLE "registrations" ADD COLUMN IF NOT EXISTS "payment_proof_history" JSONB DEFAULT '[]'::jsonb;`,
 
   // 4. Tabla: Odoo Products Cache
   `CREATE TABLE IF NOT EXISTS "odoo_products" (

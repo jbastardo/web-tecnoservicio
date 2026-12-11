@@ -48,6 +48,11 @@ import {
   matchesPriorityFilter,
   PriorityFilter,
 } from "@/utils/attendancePriority";
+import {
+  classifyRegistrationPayment,
+  computePaymentReconciliation,
+  getCategoryLabel,
+} from "@/lib/paymentReconciliation";
 
 function toCaracasYMD(dateInput?: string | number | Date | null): string {
   if (!dateInput) return "";
@@ -442,8 +447,17 @@ export default function InscripcionesAdminPage() {
     if (!editingReg) return;
     setSavingEdit(true);
 
+    const nextPabiloStatus = editForm.isPaid
+      ? editingReg.pabiloStatus === "approved"
+        ? "approved"
+        : "manual"
+      : editingReg.pabiloStatus === "rejected"
+      ? "rejected"
+      : "pending";
+
     const updated = await patchRegistration(editingReg.id, {
       ...editForm,
+      pabiloStatus: nextPabiloStatus,
       trainingId: Number(editForm.trainingId) || editingReg.trainingId,
       amount: Number(editForm.amount) || 0,
     });
@@ -613,19 +627,8 @@ export default function InscripcionesAdminPage() {
     const noShowCount = reportRows.filter((r) => r.status === "No Asistió").length;
     const canceledCount = reportRows.filter((r) => r.status === "Cancelado").length;
 
-    const collectedUsd = reportRows
-      .filter((r) => r.isPaid)
-      .reduce((acc, r) => acc + (Number(r.amount) || 0), 0);
-    const pendingUsd = reportRows
-      .filter((r) => !r.isPaid && r.status !== "Cancelado" && Number(r.amount) > 0)
-      .reduce((acc, r) => acc + (Number(r.amount) || 0), 0);
-
-    const pabiloApprovedCount = reportRows.filter(
-      (r) => r.isPaid && r.pabiloStatus === "approved"
-    ).length;
-    const manualApprovedCount = reportRows.filter(
-      (r) => r.isPaid && r.pabiloStatus === "manual"
-    ).length;
+    // Motor único de conciliación real (100% consistente con Dashboard Sección 4)
+    const reconciliation = computePaymentReconciliation(reportRows, trainings);
 
     const byCourseMap = new Map<
       number,
@@ -637,29 +640,44 @@ export default function InscripcionesAdminPage() {
         total: number;
         confirmedOrAttended: number;
         paidCount: number;
+        pabiloCount: number;
+        manualCount: number;
+        pendingCount: number;
         collectedUsd: number;
       }
     >();
 
     for (const r of reportRows) {
       const tid = Number(r.trainingId) || 0;
+      const tr = trainings.find((t) => Number(t.id) === tid) || r.training;
+      const classified = classifyRegistrationPayment(r, tr);
       const existing = byCourseMap.get(tid) || {
         trainingId: tid,
-        code: r.training?.code || `CAP-${tid}`,
-        name: r.training?.name || r.originalFormName || "Capacitación",
-        eventDate: r.training?.eventDate || "",
+        code: tr?.code || `CAP-${tid}`,
+        name: tr?.name || r.originalFormName || "Capacitación",
+        eventDate: tr?.eventDate || "",
         total: 0,
         confirmedOrAttended: 0,
         paidCount: 0,
+        pabiloCount: 0,
+        manualCount: 0,
+        pendingCount: 0,
         collectedUsd: 0,
       };
       existing.total += 1;
       if (r.status === "Confirmado" || r.status === "Asistió") {
         existing.confirmedOrAttended += 1;
       }
-      if (r.isPaid) {
+      if (classified.category === "pabilo_auto") {
         existing.paidCount += 1;
-        existing.collectedUsd += Number(r.amount) || 0;
+        existing.pabiloCount += 1;
+        existing.collectedUsd += classified.amount;
+      } else if (classified.category === "manual_paid") {
+        existing.paidCount += 1;
+        existing.manualCount += 1;
+        existing.collectedUsd += classified.amount;
+      } else if (classified.category === "pending_active") {
+        existing.pendingCount += 1;
       }
       byCourseMap.set(tid, existing);
     }
@@ -676,13 +694,22 @@ export default function InscripcionesAdminPage() {
       waitlistCount,
       noShowCount,
       canceledCount,
-      collectedUsd,
-      pendingUsd,
-      pabiloApprovedCount,
-      manualApprovedCount,
+      collectedUsd: reconciliation.totalCollected,
+      pabiloUsd: reconciliation.totalCollectedPabilo,
+      manualUsd: reconciliation.totalCollectedManual,
+      pendingUsd: reconciliation.totalPending,
+      pendingCount: reconciliation.pendingCount,
+      unpaidExcludedCount: reconciliation.unpaidExcludedCount,
+      unpaidExcludedUsd: reconciliation.unpaidExcludedAmount,
+      pabiloApprovedCount: reconciliation.pabiloApprovedCount,
+      manualApprovedCount: reconciliation.manualApprovedCount,
+      totalPaidCount: reconciliation.totalPaidCount,
+      paidCourseRegistrationsCount: reconciliation.paidCourseRegistrationsCount,
+      freeRegistrationsCount: reconciliation.freeRegistrationsCount,
+      methodBreakdown: reconciliation.methodBreakdown,
       courseBreakdown,
     };
-  }, [reportRows]);
+  }, [reportRows, trainings]);
 
   const handleExportCsv = () => {
     const headers = [
@@ -712,12 +739,14 @@ export default function InscripcionesAdminPage() {
 
     const lines = [headers.map(csvCell).join(",")];
     for (const r of reportRows) {
+      const tr = trainings.find((t) => Number(t.id) === Number(r.trainingId)) || r.training;
+      const classified = classifyRegistrationPayment(r, tr);
       const row = [
         r.id,
         fmtLocalTime(r.formSubmittedAt || r.createdAt),
-        r.training?.code || `CAP-${r.trainingId}`,
-        r.training?.name || r.originalFormName || "",
-        r.training?.eventDate ? fmtLocalDate(r.training.eventDate) : "N/D",
+        tr?.code || `CAP-${r.trainingId}`,
+        tr?.name || r.originalFormName || "",
+        tr?.eventDate ? fmtLocalDate(tr.eventDate) : "N/D",
         r.participant?.name || "",
         r.participant?.docType || "",
         r.participant?.docNumber || "",
@@ -727,14 +756,16 @@ export default function InscripcionesAdminPage() {
         r.participant?.cargo || r.customAnswers?.cargo || "",
         r.participant?.city || "",
         r.status || "",
-        r.isPaid ? "Sí" : Number(r.amount) > 0 ? "No" : "Gratis",
-        Number(r.amount || 0).toFixed(2),
-        r.paymentMethod || (Number(r.amount) > 0 ? "Sin especificar" : "Gratuito"),
-        r.pabiloStatus === "approved"
-          ? "Pabilo Auto"
-          : r.pabiloStatus === "manual"
-          ? "Manual"
-          : r.pabiloStatus || "pending",
+        classified.category === "pabilo_auto" || classified.category === "manual_paid"
+          ? "Sí"
+          : classified.category === "free"
+          ? "Gratis"
+          : "No",
+        classified.amount.toFixed(2),
+        classified.category === "free"
+          ? "Gratuito"
+          : r.paymentMethod || classified.normalizedMethodLabel,
+        getCategoryLabel(classified.category),
         r.paymentReference || "",
         r.pabiloTransactionId || "",
         r.invoiceNumber || "",
@@ -776,6 +807,21 @@ export default function InscripcionesAdminPage() {
             statusFilter !== "all" ? `Estado: ${statusFilter}` : "Todos los estados",
           ].join(" • ");
 
+    const methodRowsHtml =
+      reportStats.methodBreakdown.length > 0
+        ? reportStats.methodBreakdown
+            .map(
+              (m) => `
+        <tr>
+          <td><strong>${escapeHtml(m.label)}</strong></td>
+          <td>${m.channel === "pabilo" ? "Pabilo Pay (Automático)" : "Validación Manual / Caja"}</td>
+          <td style="text-align:center">${m.count}</td>
+          <td style="text-align:right"><strong>$${m.amount.toFixed(2)}</strong></td>
+        </tr>`
+            )
+            .join("")
+        : "";
+
     const courseRowsHtml = reportStats.courseBreakdown
       .map(
         (c) => `
@@ -784,34 +830,35 @@ export default function InscripcionesAdminPage() {
           <td>${c.eventDate ? escapeHtml(fmtLocalDate(c.eventDate)) : "N/D"}</td>
           <td style="text-align:center">${c.total}</td>
           <td style="text-align:center">${c.confirmedOrAttended}</td>
-          <td style="text-align:center">${c.paidCount}</td>
+          <td style="text-align:center">${c.paidCount}${c.paidCount > 0 ? ` <span style="color:#64748b;font-size:10px">(${c.pabiloCount}P / ${c.manualCount}M)</span>` : ""}</td>
+          <td style="text-align:center">${c.pendingCount}</td>
           <td style="text-align:right"><strong>$${c.collectedUsd.toFixed(2)}</strong></td>
         </tr>`
       )
       .join("");
 
     const detailRowsHtml = reportRows
-      .map(
-        (r) => `
+      .map((r) => {
+        const tr = trainings.find((t) => Number(t.id) === Number(r.trainingId)) || r.training;
+        const classified = classifyRegistrationPayment(r, tr);
+        const validationLabel =
+          classified.category === "pabilo_auto"
+            ? `Pabilo Auto (${escapeHtml(r.pabiloTransactionId ? `#${r.pabiloTransactionId}` : r.paymentReference || "OK")})`
+            : classified.category === "manual_paid"
+            ? `Manual · ${escapeHtml(classified.normalizedMethodLabel)} (${escapeHtml(r.paymentReference || "OK")})`
+            : getCategoryLabel(classified.category);
+        return `
         <tr>
           <td>#${escapeHtml(r.id)}</td>
           <td>${escapeHtml(fmtLocalDate(r.formSubmittedAt || r.createdAt))}</td>
           <td><strong>${escapeHtml(r.participant?.name || "Sin Nombre")}</strong><br/><span style="color:#64748b;font-size:10px">${escapeHtml(r.participant?.phone || "")}</span></td>
           <td>${escapeHtml(r.participant?.docType || "V")}-${escapeHtml(r.participant?.docNumber || "S/D")}</td>
-          <td>${escapeHtml(r.training?.code || "")} — ${escapeHtml(r.training?.name || "")}</td>
+          <td>${escapeHtml(tr?.code || "")} — ${escapeHtml(tr?.name || "")}</td>
           <td>${escapeHtml(r.status)}</td>
-          <td>${
-            r.isPaid
-              ? r.pabiloStatus === "approved"
-                ? `Pabilo (${escapeHtml(r.paymentReference || r.pabiloTransactionId || "OK")})`
-                : `Manual (${escapeHtml(r.paymentReference || "OK")})`
-              : Number(r.amount) > 0
-              ? "Pendiente"
-              : "Gratis"
-          }</td>
-          <td style="text-align:right">$${Number(r.amount || 0).toFixed(2)}</td>
-        </tr>`
-      )
+          <td>${validationLabel}</td>
+          <td style="text-align:right">$${classified.amount.toFixed(2)}</td>
+        </tr>`;
+      })
       .join("");
 
     const html = `<!DOCTYPE html>
@@ -825,10 +872,12 @@ export default function InscripcionesAdminPage() {
     .brand { font-size: 20px; font-weight: 900; color: #2a285c; margin: 0; }
     .sub { color: #f4730a; font-weight: 700; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; margin-top: 2px; }
     .meta { text-align: right; font-size: 11px; color: #475569; }
-    .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 18px; }
+    .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 14px; }
     .kpi { border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px; background: #f8fafc; }
     .kpi-label { font-size: 10px; text-transform: uppercase; color: #64748b; font-weight: 700; }
     .kpi-val { font-size: 18px; font-weight: 900; color: #0f172a; margin-top: 4px; }
+    .kpi-sub { font-size: 10px; color: #475569; margin-top: 3px; }
+    .note { background: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 8px; padding: 8px 12px; font-size: 11px; color: #334155; margin-bottom: 14px; }
     h2 { font-size: 13px; text-transform: uppercase; color: #2a285c; border-left: 4px solid #f4730a; padding-left: 8px; margin: 16px 0 8px; }
     table { width: 100%; border-collapse: collapse; margin-bottom: 16px; font-size: 11px; }
     th { background: #2a285c; color: #fff; text-align: left; padding: 6px 8px; font-size: 10px; text-transform: uppercase; }
@@ -841,11 +890,11 @@ export default function InscripcionesAdminPage() {
   <div class="header">
     <div>
       <h1 class="brand">OnProtec® • Sala de Capacitaciones</h1>
-      <div class="sub">Reporte Ejecutivo de Inscripciones & Conciliación de Pagos</div>
+      <div class="sub">Reporte Ejecutivo de Inscripciones & Conciliación Real de Pagos</div>
       <div style="font-size:11px;color:#475569;margin-top:4px;">Alcance: ${escapeHtml(filterSummary)}</div>
     </div>
     <div class="meta">
-      <div><strong>Generado (Caracas):</strong></div>
+      <div><strong>Generado (America/Caracas, UTC-4):</strong></div>
       <div>${escapeHtml(fmtLocalTime(new Date()))}</div>
     </div>
   </div>
@@ -854,20 +903,52 @@ export default function InscripcionesAdminPage() {
     <div class="kpi">
       <div class="kpi-label">Total Inscripciones</div>
       <div class="kpi-val">${reportStats.total}</div>
+      <div class="kpi-sub">Confirm./Asist.: ${reportStats.confirmedCount + reportStats.attendedCount}</div>
     </div>
     <div class="kpi">
-      <div class="kpi-label">Confirmados / Asistieron</div>
-      <div class="kpi-val">${reportStats.confirmedCount + reportStats.attendedCount}</div>
-    </div>
-    <div class="kpi">
-      <div class="kpi-label">Recaudación Confirmada</div>
+      <div class="kpi-label">Recaudación Real</div>
       <div class="kpi-val" style="color:#047857">$${reportStats.collectedUsd.toFixed(2)}</div>
+      <div class="kpi-sub">${reportStats.totalPaidCount} pagos confirmados</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Pendiente Activo</div>
+      <div class="kpi-val" style="color:#b45309">$${reportStats.pendingUsd.toFixed(2)}</div>
+      <div class="kpi-sub">${reportStats.pendingCount} por cobrar (cursos pagos)</div>
     </div>
     <div class="kpi">
       <div class="kpi-label">Pabilo Auto / Manual</div>
       <div class="kpi-val">${reportStats.pabiloApprovedCount} / ${reportStats.manualApprovedCount}</div>
+      <div class="kpi-sub">$${reportStats.pabiloUsd.toFixed(2)} vs $${reportStats.manualUsd.toFixed(2)}</div>
     </div>
   </div>
+
+  <div class="note">
+    <strong>Conciliación Exacta:</strong> ${reportStats.paidCourseRegistrationsCount} inscripciones en cursos pagos =
+    <strong>${reportStats.pabiloApprovedCount}</strong> Pabilo Auto ($${reportStats.pabiloUsd.toFixed(2)}) +
+    <strong>${reportStats.manualApprovedCount}</strong> Manuales ($${reportStats.manualUsd.toFixed(2)}) +
+    <strong>${reportStats.pendingCount}</strong> Pendientes activos ($${reportStats.pendingUsd.toFixed(2)})${
+      reportStats.unpaidExcludedCount > 0
+        ? ` + <strong>${reportStats.unpaidExcludedCount}</strong> No Asistió/Cancelado sin pago ($${reportStats.unpaidExcludedUsd.toFixed(2)}, excluidos de por cobrar)`
+        : ""
+    }. Eventos gratuitos ($0): ${reportStats.freeRegistrationsCount}.
+  </div>
+
+  ${
+    methodRowsHtml
+      ? `<h2>Desglose de Recaudación por Método de Pago</h2>
+  <table>
+    <thead>
+      <tr>
+        <th>Método de Pago</th>
+        <th>Canal de Validación</th>
+        <th style="text-align:center">Pagos</th>
+        <th style="text-align:right">Total USD</th>
+      </tr>
+    </thead>
+    <tbody>${methodRowsHtml}</tbody>
+  </table>`
+      : ""
+  }
 
   <h2>Resumen por Capacitación</h2>
   <table>
@@ -878,6 +959,7 @@ export default function InscripcionesAdminPage() {
         <th style="text-align:center">Inscritos</th>
         <th style="text-align:center">Confirm./Asist.</th>
         <th style="text-align:center">Pagados</th>
+        <th style="text-align:center">Pend.</th>
         <th style="text-align:right">Recaudado USD</th>
       </tr>
     </thead>
@@ -1299,15 +1381,25 @@ export default function InscripcionesAdminPage() {
                       {/* Comprobante / Ref */}
                       <td className="py-3.5 px-4">
                         {r.paymentProofUrl ? (
-                          <a
-                            href={r.paymentProofUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            download={r.paymentProofUrl.startsWith("data:") ? `comprobante-${r.code}.png` : undefined}
-                            className="inline-flex items-center gap-1 text-[11px] font-bold bg-emerald-100 text-emerald-900 border border-emerald-300 dark:text-emerald-300 dark:bg-emerald-950/60 dark:border-emerald-800/60 px-2 py-0.5 rounded hover:underline"
-                          >
-                            📎 Ver Comprobante
-                          </a>
+                          <div className="space-y-0.5">
+                            <a
+                              href={r.paymentProofUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              download={r.paymentProofUrl.startsWith("data:") ? `comprobante-${r.code}.png` : undefined}
+                              className="inline-flex items-center gap-1 text-[11px] font-bold bg-emerald-100 text-emerald-900 border border-emerald-300 dark:text-emerald-300 dark:bg-emerald-950/60 dark:border-emerald-800/60 px-2 py-0.5 rounded hover:underline"
+                            >
+                              📎 Ver Comprobante
+                            </a>
+                            {r.paymentProofUpdatedAt && (
+                              <span
+                                className="block text-[10px] text-cyan-700 dark:text-cyan-300 font-semibold"
+                                title={`Actualizado desde Portal: ${fmtLocalTime(r.paymentProofUpdatedAt)}`}
+                              >
+                                Portal · {fmtLocalDate(r.paymentProofUpdatedAt)}
+                              </span>
+                            )}
+                          </div>
                         ) : r.paymentReference ? (
                           <span className="font-mono text-[11px] text-slate-700 dark:text-slate-400">{r.paymentReference}</span>
                         ) : (
@@ -1798,10 +1890,17 @@ export default function InscripcionesAdminPage() {
 
                     {viewingDetailsReg.paymentProofUrl && (
                       <div className="col-span-2 p-3 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
-                        <div className="flex items-center justify-between">
-                          <span className="text-[10px] font-bold uppercase text-slate-400">
-                            Comprobante de Pago Adjunto
-                          </span>
+                        <div className="flex items-center justify-between gap-2">
+                          <div>
+                            <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                              Comprobante de Pago Adjunto
+                            </span>
+                            {viewingDetailsReg.paymentProofUpdatedAt && (
+                              <span className="text-[10px] text-cyan-400 font-semibold">
+                                Actualizado desde Portal · {fmtLocalTime(viewingDetailsReg.paymentProofUpdatedAt)}
+                              </span>
+                            )}
+                          </div>
                           <a
                             href={viewingDetailsReg.paymentProofUrl}
                             target="_blank"
@@ -1813,7 +1912,8 @@ export default function InscripcionesAdminPage() {
                             <span>Abrir / Descargar</span>
                           </a>
                         </div>
-                        {viewingDetailsReg.paymentProofUrl.startsWith("data:image/") ? (
+                        {viewingDetailsReg.paymentProofUrl.startsWith("data:image/") ||
+                        /\.(png|jpe?g|webp|gif)(\?.*)?$/i.test(viewingDetailsReg.paymentProofUrl) ? (
                           <div className="relative group max-w-xs rounded-lg overflow-hidden border border-slate-700 bg-black/40">
                             <img
                               src={viewingDetailsReg.paymentProofUrl}
@@ -1824,7 +1924,7 @@ export default function InscripcionesAdminPage() {
                         ) : (
                           <div className="p-2 rounded bg-slate-900 text-xs text-slate-300 flex items-center gap-2">
                             <FileText className="w-4 h-4 text-cyan-400 flex-shrink-0" />
-                            <span className="truncate">{viewingDetailsReg.paymentProofUrl.slice(0, 60)}...</span>
+                            <span className="truncate">{viewingDetailsReg.paymentProofUrl}</span>
                           </div>
                         )}
                       </div>
@@ -2678,25 +2778,30 @@ export default function InscripcionesAdminPage() {
                     ${reportStats.collectedUsd.toFixed(2)}
                   </p>
                   <p className="text-[11px] text-slate-400 mt-1">
-                    Pagos conciliados y cobrados (USD)
+                    <strong className="text-emerald-300">{reportStats.totalPaidCount}</strong> pagos cobrados y conciliados
                   </p>
                 </div>
 
                 <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800">
                   <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
-                    Por Cobrar / Pendiente
+                    Por Cobrar (Activos)
                   </span>
                   <p className="text-2xl font-black text-amber-400 mt-1">
                     ${reportStats.pendingUsd.toFixed(2)}
                   </p>
                   <p className="text-[11px] text-slate-400 mt-1">
-                    Saldo pendiente de registros activos
+                    <strong className="text-amber-300">{reportStats.pendingCount}</strong> participantes en cursos pagos
                   </p>
+                  {reportStats.unpaidExcludedCount > 0 && (
+                    <p className="text-[10px] text-slate-500 mt-0.5">
+                      Excl.: {reportStats.unpaidExcludedCount} No Asistió/Canc. (${reportStats.unpaidExcludedUsd.toFixed(2)})
+                    </p>
+                  )}
                 </div>
 
                 <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800">
                   <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
-                    Validación Pabilo vs Manual
+                    Pabilo Auto vs Manual
                   </span>
                   <p className="text-2xl font-black text-cyan-300 mt-1">
                     {reportStats.pabiloApprovedCount}{" "}
@@ -2704,10 +2809,31 @@ export default function InscripcionesAdminPage() {
                     <span className="text-emerald-300">{reportStats.manualApprovedCount}</span>
                   </p>
                   <p className="text-[11px] text-slate-400 mt-1">
-                    Binance Pabilo Auto vs Validados Manual
+                    ${reportStats.pabiloUsd.toFixed(2)} Pabilo · ${reportStats.manualUsd.toFixed(2)} Manual
                   </p>
                 </div>
               </div>
+
+              {/* Desglose Real por Método de Pago */}
+              {reportStats.methodBreakdown.length > 0 && (
+                <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 flex flex-wrap items-center gap-2">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 mr-1">
+                    Cobrado por método:
+                  </span>
+                  {reportStats.methodBreakdown.map((m) => (
+                    <span
+                      key={m.key}
+                      className={`text-[11px] px-2.5 py-1 rounded-lg border font-semibold ${
+                        m.channel === "pabilo"
+                          ? "bg-cyan-500/15 border-cyan-500/30 text-cyan-300"
+                          : "bg-emerald-500/15 border-emerald-500/30 text-emerald-300"
+                      }`}
+                    >
+                      {m.label}: <strong>{m.count}</strong> (${m.amount.toFixed(2)})
+                    </span>
+                  ))}
+                </div>
+              )}
 
               {/* Tabla Resumen por Capacitación */}
               <div className="bg-slate-950 border border-slate-800 rounded-2xl overflow-hidden">

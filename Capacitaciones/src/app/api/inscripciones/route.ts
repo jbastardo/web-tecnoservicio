@@ -5,8 +5,12 @@ import {
   initialRegistrations,
   persistDataset,
   appendAuditLog,
+  syncDatasetFromDiskIfNewer,
 } from "@/lib/serverStorage";
+
+export const dynamic = "force-dynamic";
 import { requireAdmin, isSuperAdmin } from "@/lib/adminAuth";
+import { sanitizeParticipantForAdmin } from "@/lib/participantAuth";
 import { pabiloService } from "@/services/pabiloService";
 import { whatsappService } from "@/services/whatsappService";
 import { fmtLocalTime, ONPROTEC_WHATSAPP_DISPLAY } from "@/utils/formatUtils";
@@ -39,6 +43,7 @@ function buildParticipantParticipations(participantId: number) {
 
 export async function GET(request: Request) {
   try {
+    syncDatasetFromDiskIfNewer();
     const { searchParams } = new URL(request.url);
     const trainingIdParam = searchParams.get("trainingId");
     const participantIdParam = searchParams.get("participantId");
@@ -70,10 +75,15 @@ export async function GET(request: Request) {
     const populated = sorted.map((r) => {
       const p = initialParticipants.find((part) => Number(part.id) === Number(r.participantId));
       const participations = p ? buildParticipantParticipations(p.id) : [];
+      const safeParticipant = p
+        ? { ...sanitizeParticipantForAdmin(p), participations }
+        : r.participant
+        ? sanitizeParticipantForAdmin(r.participant)
+        : undefined;
       return {
         ...r,
         training: initialTrainings.find((t) => Number(t.id) === Number(r.trainingId)) || r.training,
-        participant: p ? { ...p, participations } : r.participant,
+        participant: safeParticipant,
       };
     });
 
@@ -443,7 +453,7 @@ export async function POST(request: Request) {
         data: {
           ...newRegistration,
           participant: {
-            ...participant,
+            ...sanitizeParticipantForAdmin(participant),
             participations: buildParticipantParticipations(participant.id),
           },
         },
@@ -632,10 +642,12 @@ export async function PATCH(request: Request) {
           training: tr || restored.training,
           participant: pIdx !== -1
             ? {
-                ...initialParticipants[pIdx],
+                ...sanitizeParticipantForAdmin(initialParticipants[pIdx]),
                 participations: buildParticipantParticipations(initialParticipants[pIdx].id),
               }
-            : restored.participant,
+            : restored.participant
+            ? sanitizeParticipantForAdmin(restored.participant)
+            : undefined,
         },
       });
     }
@@ -700,20 +712,39 @@ export async function PATCH(request: Request) {
       });
     }
 
+    // Mantener coherencia estricta entre isPaid y pabiloStatus para que las cifras de conciliación siempre sean reales
+    const nextIsPaid = isPaid !== undefined ? Boolean(isPaid) : Boolean(current.isPaid);
+    let nextPabiloStatus = pabiloStatus !== undefined ? pabiloStatus : current.pabiloStatus;
+    if (isPaid !== undefined && pabiloStatus === undefined) {
+      if (nextIsPaid) {
+        nextPabiloStatus = current.pabiloStatus === "approved" ? "approved" : "manual";
+      } else {
+        nextPabiloStatus = current.pabiloStatus === "rejected" ? "rejected" : "pending";
+      }
+    }
+    const nextPaymentDate =
+      paymentDate !== undefined
+        ? paymentDate
+        : isPaid !== undefined
+        ? nextIsPaid
+          ? current.paymentDate || nowIso
+          : null
+        : current.paymentDate;
+
     const updated = {
       ...current,
       trainingId: resolvedTrainingId,
       training: resolvedTraining,
       participant: updatedParticipant,
       ...(status !== undefined && { status }),
-      ...(isPaid !== undefined && { isPaid }),
+      ...(isPaid !== undefined && { isPaid: nextIsPaid }),
       ...(amount !== undefined && { amount: parseFloat(amount) || 0 }),
-      ...(pabiloStatus !== undefined && { pabiloStatus }),
+      pabiloStatus: nextPabiloStatus,
       ...(paymentMethod !== undefined && { paymentMethod }),
       ...(paymentReference !== undefined && { paymentReference }),
       ...(paymentProofUrl !== undefined && { paymentProofUrl }),
       ...(paymentNotes !== undefined && { paymentNotes }),
-      ...(paymentDate !== undefined && { paymentDate }),
+      paymentDate: nextPaymentDate,
       ...(checkInAt !== undefined && { checkInAt }),
       ...(invoiceNumber !== undefined && { invoiceNumber }),
       ...(carnetNumber !== undefined && { carnetNumber }),
@@ -761,7 +792,7 @@ export async function PATCH(request: Request) {
         ...updated,
         participant: updatedParticipant
           ? {
-              ...updatedParticipant,
+              ...sanitizeParticipantForAdmin(updatedParticipant),
               participations: buildParticipantParticipations(updatedParticipant.id),
             }
           : undefined,

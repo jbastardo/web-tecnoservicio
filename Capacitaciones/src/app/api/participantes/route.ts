@@ -7,6 +7,11 @@ import {
   appendAuditLog,
 } from "@/lib/serverStorage";
 import { requireAdmin } from "@/lib/adminAuth";
+import {
+  getOwnedParticipantIds,
+  hashParticipantPassword,
+  sanitizeParticipantForAdmin,
+} from "@/lib/participantAuth";
 
 export async function GET(request: Request) {
   try {
@@ -58,7 +63,7 @@ export async function GET(request: Request) {
       const noShowCount = participations.filter((x) => x.status === "No Asistió").length;
 
       return {
-        ...p,
+        ...sanitizeParticipantForAdmin(p),
         participations,
         participationSummary: {
           totalCourses: participations.length,
@@ -102,6 +107,21 @@ export async function PATCH(request: Request) {
       return NextResponse.json({ success: false, error: "No encontrado" }, { status: 404 });
     }
 
+    const nowIso = new Date().toISOString();
+    const shouldResetPortal = Boolean(body.resetPortalPassword);
+    const newPortalPassword =
+      typeof body.newPortalPassword === "string" ? body.newPortalPassword.trim() : "";
+
+    if (newPortalPassword && newPortalPassword.length < 6) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "La contraseña del portal debe tener al menos 6 caracteres.",
+        },
+        { status: 400 }
+      );
+    }
+
     const updatedParticipant = {
       ...initialParticipants[idx],
       ...(body.name !== undefined && { name: body.name }),
@@ -121,12 +141,54 @@ export async function PATCH(request: Request) {
         storePurchasesAmount: parseFloat(body.storePurchasesAmount) || 0,
       }),
       ...(body.notes !== undefined && { notes: body.notes }),
-      updatedAt: new Date().toISOString(),
+      ...(shouldResetPortal && {
+        portalPasswordHash: null,
+        portalActivatedAt: null,
+      }),
+      ...(newPortalPassword && {
+        portalPasswordHash: hashParticipantPassword(newPortalPassword),
+        portalActivatedAt: initialParticipants[idx].portalActivatedAt || nowIso,
+      }),
+      updatedAt: nowIso,
     };
 
     initialParticipants[idx] = updatedParticipant;
 
+    if (shouldResetPortal || newPortalPassword) {
+      const ownedIds = getOwnedParticipantIds(updatedParticipant);
+      const nextHash = shouldResetPortal ? null : hashParticipantPassword(newPortalPassword);
+      const nextActivated = shouldResetPortal
+        ? null
+        : updatedParticipant.portalActivatedAt || nowIso;
+      for (let i = 0; i < initialParticipants.length; i++) {
+        if (ownedIds.has(Number(initialParticipants[i].id))) {
+          initialParticipants[i] = {
+            ...initialParticipants[i],
+            portalPasswordHash: nextHash,
+            portalActivatedAt: nextActivated,
+            updatedAt: nowIso,
+          };
+        }
+      }
+      appendAuditLog({
+        action: "PORTAL_PASSWORD_RESET",
+        entityType: "participant",
+        entityId: updatedParticipant.id,
+        actorName: auth.user.name,
+        actorEmail: auth.user.email,
+        actorRole: auth.user.role,
+        summary: shouldResetPortal
+          ? `Restableció el acceso al Portal de ${updatedParticipant.name} (requiere reactivación)`
+          : `Asignó nueva contraseña del Portal a ${updatedParticipant.name}`,
+        details: {
+          participantId: updatedParticipant.id,
+          email: updatedParticipant.email,
+        },
+      });
+    }
+
     // Sincronizar cambios en las inscripciones vinculadas
+    const sanitizedForClients = sanitizeParticipantForAdmin(updatedParticipant);
     initialRegistrations.forEach((r) => {
       if (Number(r.participantId) === Number(updatedParticipant.id)) {
         r.participant = updatedParticipant;
@@ -137,7 +199,7 @@ export async function PATCH(request: Request) {
     });
 
     await persistDataset();
-    return NextResponse.json({ success: true, data: updatedParticipant });
+    return NextResponse.json({ success: true, data: sanitizedForClients });
   } catch (error: any) {
     return NextResponse.json({ success: false, error: error.message }, { status: 500 });
   }

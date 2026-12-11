@@ -33,8 +33,10 @@ import {
   ArrowDown,
   Eye,
   EyeOff,
+  FolderDown,
+  Link2,
 } from "lucide-react";
-import { FormQuestion, SurveyQuestion } from "@/types";
+import { FormQuestion, SurveyQuestion, TrainingMaterial, MaterialAccessLevel } from "@/types";
 import { fmtLocalDate, fmtLocalHour, formatCurrency } from "@/utils/formatUtils";
 import {
   initialOdooSkus,
@@ -68,10 +70,22 @@ export default function CapacitacionesAdminPage() {
   // Modal Crear / Editar Capacitación
   const [showModal, setShowModal] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
-  const [activeTab, setActiveTab] = useState<"general" | "portada" | "formulario" | "encuesta">(
-    "general"
-  );
+  const [activeTab, setActiveTab] = useState<
+    "general" | "portada" | "formulario" | "encuesta" | "materiales"
+  >("general");
   const [saving, setSaving] = useState(false);
+
+  // Estado para Materiales Complementarios (Tab 5)
+  const [materialsList, setMaterialsList] = useState<TrainingMaterial[]>([]);
+  const [loadingMaterials, setLoadingMaterials] = useState(false);
+  const [materialSourceType, setMaterialSourceType] = useState<"file" | "link">("file");
+  const [materialTitle, setMaterialTitle] = useState("");
+  const [materialDescription, setMaterialDescription] = useState("");
+  const [materialAccessLevel, setMaterialAccessLevel] =
+    useState<MaterialAccessLevel>("attended_only");
+  const [materialExternalUrl, setMaterialExternalUrl] = useState("");
+  const [materialFile, setMaterialFile] = useState<File | null>(null);
+  const [uploadingMaterial, setUploadingMaterial] = useState(false);
 
   // Drag-and-Drop Ordenamiento de Banners en Portada y Visibilidad de Inscripciones
   const [draggingId, setDraggingId] = useState<number | null>(null);
@@ -179,9 +193,16 @@ export default function CapacitacionesAdminPage() {
     }
   };
 
-  const openCreateModal = (initialTab: "general" | "portada" | "formulario" | "encuesta" = "general") => {
+  const openCreateModal = (
+    initialTab: "general" | "portada" | "formulario" | "encuesta" | "materiales" = "general"
+  ) => {
     setEditingId(null);
     setActiveTab(initialTab);
+    setMaterialsList([]);
+    setMaterialTitle("");
+    setMaterialDescription("");
+    setMaterialExternalUrl("");
+    setMaterialFile(null);
     setFormData({
       name: "",
       code: "",
@@ -222,10 +243,16 @@ export default function CapacitacionesAdminPage() {
 
   const openEditModal = (
     t: any,
-    initialTab: "general" | "portada" | "formulario" | "encuesta" = "general"
+    initialTab: "general" | "portada" | "formulario" | "encuesta" | "materiales" = "general"
   ) => {
     setEditingId(t.id);
     setActiveTab(initialTab);
+    setMaterialsList(Array.isArray(t.materials) ? t.materials : []);
+    setMaterialTitle("");
+    setMaterialDescription("");
+    setMaterialExternalUrl("");
+    setMaterialFile(null);
+    loadMaterialsForTraining(t.id);
     const photos =
       Array.isArray(t.coverPhotos) && t.coverPhotos.length > 0
         ? t.coverPhotos
@@ -384,6 +411,126 @@ export default function CapacitacionesAdminPage() {
       console.error(e);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const loadMaterialsForTraining = async (trainingId: number) => {
+    setLoadingMaterials(true);
+    try {
+      const res = await fetch(`/api/capacitaciones/materials?trainingId=${trainingId}`, {
+        cache: "no-store",
+      });
+      const data = await res.json();
+      if (data.success && Array.isArray(data.data)) {
+        setMaterialsList(data.data);
+      }
+    } catch (err) {
+      console.error("Error cargando materiales:", err);
+    } finally {
+      setLoadingMaterials(false);
+    }
+  };
+
+  const handleAddMaterial = async () => {
+    if (!editingId) return;
+    if (!materialTitle.trim()) {
+      alert("Ingresa un título para el material.");
+      return;
+    }
+    if (materialSourceType === "file" && !materialFile) {
+      alert("Selecciona un archivo para subir.");
+      return;
+    }
+    if (materialSourceType === "link" && !materialExternalUrl.trim()) {
+      alert("Ingresa la URL del recurso externo.");
+      return;
+    }
+
+    setUploadingMaterial(true);
+    try {
+      let res: Response;
+      if (materialSourceType === "file" && materialFile) {
+        const fd = new FormData();
+        fd.append("trainingId", String(editingId));
+        fd.append("title", materialTitle.trim());
+        fd.append("description", materialDescription.trim());
+        fd.append("accessLevel", materialAccessLevel);
+        fd.append("file", materialFile);
+        res = await fetch("/api/capacitaciones/materials", { method: "POST", body: fd });
+      } else {
+        res = await fetch("/api/capacitaciones/materials", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            trainingId: editingId,
+            title: materialTitle.trim(),
+            description: materialDescription.trim(),
+            externalUrl: materialExternalUrl.trim(),
+            accessLevel: materialAccessLevel,
+          }),
+        });
+      }
+      const data = await res.json();
+      if (data.success) {
+        setMaterialsList(data.materials || []);
+        setMaterialTitle("");
+        setMaterialDescription("");
+        setMaterialExternalUrl("");
+        setMaterialFile(null);
+        fetchTrainings();
+        notify("Material complementario agregado correctamente.");
+      } else {
+        alert(data.error || "No se pudo agregar el material.");
+      }
+    } catch (err: any) {
+      alert(err?.message || "Error de conexión al subir material.");
+    } finally {
+      setUploadingMaterial(false);
+    }
+  };
+
+  const handleUpdateMaterialAccess = async (
+    materialId: string,
+    accessLevel: MaterialAccessLevel
+  ) => {
+    if (!editingId) return;
+    try {
+      const res = await fetch("/api/capacitaciones/materials", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ trainingId: editingId, materialId, accessLevel }),
+      });
+      const data = await res.json();
+      if (data.success) {
+        setMaterialsList(data.materials || []);
+        fetchTrainings();
+        notify("Permiso de descarga actualizado.");
+      }
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const handleDeleteMaterial = async (materialId: string) => {
+    if (!editingId) return;
+    if (!confirm("¿Eliminar este material complementario?")) return;
+    try {
+      const res = await fetch(
+        `/api/capacitaciones/materials?trainingId=${editingId}&materialId=${encodeURIComponent(
+          materialId
+        )}`,
+        { method: "DELETE" }
+      );
+      const data = await res.json();
+      if (data.success) {
+        setMaterialsList(data.materials || []);
+        fetchTrainings();
+        notify("Material eliminado.");
+      } else {
+        alert(data.error || "No se pudo eliminar el material.");
+      }
+    } catch (err) {
+      console.error(err);
     }
   };
 
@@ -954,6 +1101,17 @@ export default function CapacitacionesAdminPage() {
                               {t.coverPhotos?.length || (t.coverImageUrl ? 1 : 0)} fotos · Nota
                             </span>
                           </button>
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(t, "materiales")}
+                            className="text-[10px] text-emerald-400 hover:underline flex items-center gap-1"
+                            title="Gestionar materiales descargables para participantes"
+                          >
+                            <FolderDown className="w-3 h-3" />
+                            <span>
+                              {t.materialsCount ?? t.materials?.length ?? 0} materiales
+                            </span>
+                          </button>
                         </div>
                       </td>
 
@@ -1051,6 +1209,16 @@ export default function CapacitacionesAdminPage() {
                           >
                             <ImageIcon className="w-3.5 h-3.5" />
                             <span>🖼️ Foto Banner</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(t, "materiales")}
+                            className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-600 text-emerald-800 hover:text-white border border-emerald-300 dark:bg-emerald-600/20 dark:hover:bg-emerald-600/40 dark:text-emerald-300 dark:border-emerald-500/40 rounded-lg text-xs font-bold flex items-center gap-1 transition cursor-pointer"
+                            title="Subir PDFs, guías o enlaces complementarios para el Portal de Participantes"
+                          >
+                            <FolderDown className="w-3.5 h-3.5" />
+                            <span>Materiales ({t.materialsCount ?? t.materials?.length ?? 0})</span>
                           </button>
 
                           <button
@@ -1280,6 +1448,11 @@ export default function CapacitacionesAdminPage() {
                   id: "encuesta",
                   label: `4. Encuesta al Final del Curso (${formData.surveyQuestions.length})`,
                   icon: ClipboardCheck,
+                },
+                {
+                  id: "materiales",
+                  label: `5. Materiales (${materialsList.length})`,
+                  icon: FolderDown,
                 },
               ].map((tab) => {
                 const Icon = tab.icon;
@@ -2225,6 +2398,248 @@ export default function CapacitacionesAdminPage() {
                       </div>
                     ))}
                   </div>
+                </div>
+              )}
+
+              {/* TAB 5: MATERIALES COMPLEMENTARIOS */}
+              {activeTab === "materiales" && (
+                <div className="space-y-4">
+                  {!editingId ? (
+                    <div className="p-6 rounded-2xl bg-slate-950 border border-slate-800 text-center space-y-2">
+                      <FolderDown className="w-8 h-8 text-[#f4730a] mx-auto" />
+                      <p className="text-sm font-bold text-white">
+                        Guarda primero la capacitación para adjuntar materiales
+                      </p>
+                      <p className="text-xs text-slate-400">
+                        Una vez creada la capacitación, podrás subir archivos (PDF, PPTX, ZIP) o
+                        enlaces externos para los participantes del Portal.
+                      </p>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h4 className="text-xs font-extrabold text-white flex items-center gap-1.5">
+                            <UploadCloud className="w-4 h-4 text-[#f4730a]" />
+                            <span>Agregar Material Complementario para Participantes</span>
+                          </h4>
+                          <div className="flex items-center gap-1 bg-slate-900 p-1 rounded-xl border border-slate-800">
+                            <button
+                              type="button"
+                              onClick={() => setMaterialSourceType("file")}
+                              className={`px-3 py-1 rounded-lg text-[11px] font-bold transition ${
+                                materialSourceType === "file"
+                                  ? "bg-[#f4730a] text-white keep-white"
+                                  : "text-slate-400 hover:text-white"
+                              }`}
+                            >
+                              Subir Archivo
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setMaterialSourceType("link")}
+                              className={`px-3 py-1 rounded-lg text-[11px] font-bold transition ${
+                                materialSourceType === "link"
+                                  ? "bg-[#f4730a] text-white keep-white"
+                                  : "text-slate-400 hover:text-white"
+                              }`}
+                            >
+                              Enlace Externo
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-[11px] text-slate-300 font-semibold mb-1">
+                              Título del Material *
+                            </label>
+                            <input
+                              type="text"
+                              value={materialTitle}
+                              onChange={(e) => setMaterialTitle(e.target.value)}
+                              placeholder="Ej. Guía de Configuración DoLynk Care PDF"
+                              className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] text-slate-300 font-semibold mb-1">
+                              Quién puede descargarlo *
+                            </label>
+                            <select
+                              value={materialAccessLevel}
+                              onChange={(e) =>
+                                setMaterialAccessLevel(e.target.value as MaterialAccessLevel)
+                              }
+                              className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                            >
+                              <option value="attended_only">
+                                Solo quienes asistieron (Asistió)
+                              </option>
+                              <option value="confirmed_and_attended">
+                                Confirmados y Asistieron
+                              </option>
+                              <option value="all_registered">
+                                Todos los inscritos activos
+                              </option>
+                            </select>
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] text-slate-300 font-semibold mb-1">
+                            Descripción breve (opcional)
+                          </label>
+                          <input
+                            type="text"
+                            value={materialDescription}
+                            onChange={(e) => setMaterialDescription(e.target.value)}
+                            placeholder="Ej. Diapositivas de la sesión y software de laboratorio"
+                            className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                          />
+                        </div>
+
+                        {materialSourceType === "file" ? (
+                          <div>
+                            <label className="block text-[11px] text-slate-300 font-semibold mb-1">
+                              Archivo (PDF, PPTX, DOCX, XLSX, ZIP, Imágenes, MP4 · Máx 25 MB) *
+                            </label>
+                            <input
+                              type="file"
+                              accept=".pdf,.pptx,.ppt,.docx,.doc,.xlsx,.xls,.zip,.rar,.png,.jpg,.jpeg,.webp,.txt,.csv,.mp4"
+                              onChange={(e) => setMaterialFile(e.target.files?.[0] || null)}
+                              className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white text-xs"
+                            />
+                          </div>
+                        ) : (
+                          <div>
+                            <label className="block text-[11px] text-slate-300 font-semibold mb-1">
+                              URL Externa (Google Drive, OneDrive, YouTube, etc.) *
+                            </label>
+                            <input
+                              type="url"
+                              value={materialExternalUrl}
+                              onChange={(e) => setMaterialExternalUrl(e.target.value)}
+                              placeholder="https://drive.google.com/..."
+                              className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white"
+                            />
+                          </div>
+                        )}
+
+                        <div className="flex justify-end">
+                          <button
+                            type="button"
+                            disabled={uploadingMaterial}
+                            onClick={handleAddMaterial}
+                            className="onprotec-btn-primary px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          >
+                            <Plus className="w-4 h-4" />
+                            <span>
+                              {uploadingMaterial ? "Guardando Material..." : "Agregar Material"}
+                            </span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between">
+                          <h4 className="text-xs font-extrabold text-slate-300 uppercase tracking-wider">
+                            Materiales Publicados ({materialsList.length})
+                          </h4>
+                          {loadingMaterials && (
+                            <span className="text-[11px] text-slate-400">Actualizando...</span>
+                          )}
+                        </div>
+
+                        {materialsList.length === 0 ? (
+                          <p className="text-xs text-slate-500 py-4 text-center bg-slate-950 rounded-xl border border-slate-800">
+                            No hay materiales complementarios cargados para esta capacitación.
+                          </p>
+                        ) : (
+                          <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                            {materialsList.map((mat) => (
+                              <div
+                                key={mat.id}
+                                className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                              >
+                                <div className="space-y-0.5 min-w-0">
+                                  <div className="flex items-center gap-2">
+                                    <span className="px-2 py-0.5 rounded bg-slate-800 text-[10px] font-bold text-cyan-300 uppercase">
+                                      {mat.sourceType === "link" ? "Enlace" : "Archivo"}
+                                    </span>
+                                    <strong className="text-xs text-white truncate">
+                                      {mat.title}
+                                    </strong>
+                                  </div>
+                                  {mat.description && (
+                                    <p className="text-[11px] text-slate-400 truncate">
+                                      {mat.description}
+                                    </p>
+                                  )}
+                                  <p className="text-[10px] text-slate-500 font-mono truncate">
+                                    {mat.sourceType === "link"
+                                      ? mat.externalUrl
+                                      : `${mat.fileName || mat.storedFileName} (${
+                                          mat.fileSize
+                                            ? `${(mat.fileSize / 1024).toFixed(1)} KB`
+                                            : "archivo"
+                                        })`}
+                                  </p>
+                                </div>
+
+                                <div className="flex items-center gap-2 flex-shrink-0">
+                                  <select
+                                    value={mat.accessLevel}
+                                    onChange={(e) =>
+                                      handleUpdateMaterialAccess(
+                                        mat.id,
+                                        e.target.value as MaterialAccessLevel
+                                      )
+                                    }
+                                    className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-[11px] text-white"
+                                    title="Nivel de acceso en el Portal"
+                                  >
+                                    <option value="attended_only">Solo Asistió</option>
+                                    <option value="confirmed_and_attended">
+                                      Confirmados + Asistió
+                                    </option>
+                                    <option value="all_registered">Todos inscritos</option>
+                                  </select>
+
+                                  <a
+                                    href={
+                                      mat.sourceType === "link"
+                                        ? mat.externalUrl || "#"
+                                        : `/api/portal/materials/${editingId}/${mat.id}`
+                                    }
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700"
+                                    title="Descargar / Abrir material"
+                                  >
+                                    {mat.sourceType === "link" ? (
+                                      <Link2 className="w-3.5 h-3.5" />
+                                    ) : (
+                                      <Download className="w-3.5 h-3.5" />
+                                    )}
+                                  </a>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteMaterial(mat.id)}
+                                    className="p-1.5 rounded-lg bg-red-950/50 hover:bg-red-600 text-red-400 hover:text-white border border-red-800/50 cursor-pointer"
+                                    title="Eliminar material"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  )}
                 </div>
               )}
 

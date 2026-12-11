@@ -27,6 +27,32 @@ export type PabiloStatus = "pending" | "approved" | "rejected" | "manual";
 
 export type QuestionFieldType = "text" | "textarea" | "select" | "radio" | "checkbox" | "file" | "rating" | "nps";
 
+export type MaterialAccessLevel = "attended_only" | "confirmed_and_attended" | "all_registered";
+export type MaterialSourceType = "file" | "link";
+
+export interface TrainingMaterial {
+  id: string;
+  title: string;
+  description?: string | null;
+  sourceType: MaterialSourceType;
+  externalUrl?: string | null;
+  fileName?: string | null;
+  storedFileName?: string | null;
+  mimeType?: string | null;
+  fileSize?: number | null;
+  accessLevel: MaterialAccessLevel;
+  uploadedBy?: string | null;
+  createdAt: string;
+}
+
+export interface PaymentProofHistoryEntry {
+  url: string;
+  method: string;
+  reference?: string | null;
+  uploadedAt: string;
+  uploadedBy: "participant" | "admin";
+}
+
 export interface FormQuestion {
   id: string;
   label: string;
@@ -95,6 +121,8 @@ export interface Training {
   paymentMethods?: string[] | null; // Lista de métodos de pago habilitados expresados en el formulario
   displayOrder?: number | null; // Orden de visualización configurable para banners
   registrationOpen?: boolean; // Si es false, oculta el banner y bloquea nuevas inscripciones
+  materials?: TrainingMaterial[];
+  materialsCount?: number;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -128,6 +156,10 @@ export interface Participant {
   referralSource?: string | null;
   allowsContact?: boolean;
   notes?: string | null;
+  portalPasswordHash?: string | null;
+  portalActivatedAt?: string | null;
+  portalLastLoginAt?: string | null;
+  hasPortalAccount?: boolean;
   deletedAt?: string | null;
   deletedBy?: string | null;
   createdAt?: string;
@@ -152,6 +184,8 @@ export interface Registration {
   pabiloStatus: PabiloStatus;
   invoiceNumber: string | null; // Control de Factura o Nota de Entrega
   paymentProofUrl: string | null;
+  paymentProofUpdatedAt?: string | null;
+  paymentProofHistory?: PaymentProofHistoryEntry[];
   paymentNotes?: string | null;
   specialNotes?: string | null;
   experienceLevel?: string | null;
@@ -183,8 +217,12 @@ export interface AuditLogEntry {
     | "REGISTRATION_UPDATE"
     | "PARTICIPANT_SOFT_DELETE"
     | "TRAINING_DELETE"
-    | "BACKUP_RESTORE";
-  entityType: "registration" | "participant" | "training" | "backup";
+    | "BACKUP_RESTORE"
+    | "PORTAL_PAYMENT_UPDATED"
+    | "PORTAL_PASSWORD_RESET"
+    | "MATERIAL_UPLOADED"
+    | "MATERIAL_DELETED";
+  entityType: "registration" | "participant" | "training" | "backup" | "material";
   entityId?: number | string | null;
   actorName: string;
   actorEmail: string;
@@ -225,6 +263,71 @@ export interface OdooProduct {
   lastSyncAt: string;
 }
 
+export type PaymentReconciliationCategory =
+  | "pabilo_auto"
+  | "manual_paid"
+  | "pending_active"
+  | "unpaid_excluded"
+  | "courtesy_zero"
+  | "free";
+
+export interface PaymentMethodBreakdownItem {
+  key: string;
+  label: string;
+  channel: "pabilo" | "manual";
+  count: number;
+  amount: number;
+}
+
+export interface CoursePaymentSummary {
+  trainingId: number;
+  code: string;
+  name: string;
+  eventDate: string;
+  status: string;
+  price: number;
+  totalRegistrations: number;
+  pabiloCount: number;
+  pabiloAmount: number;
+  manualCount: number;
+  manualAmount: number;
+  totalPaidCount: number;
+  totalCollected: number;
+  pendingCount: number;
+  pendingAmount: number;
+  pendingWithProofCount: number;
+  unpaidExcludedCount: number;
+  unpaidExcludedAmount: number;
+  courtesyCount: number;
+}
+
+export interface PaymentAuditRecord {
+  registrationId: number;
+  trainingId: number;
+  trainingCode: string;
+  trainingName: string;
+  eventDate: string;
+  trainingStatus: string;
+  participantName: string;
+  docType: string;
+  docNumber: string;
+  phone: string;
+  email: string;
+  status: string;
+  category: PaymentReconciliationCategory;
+  isPaid: boolean;
+  amount: number;
+  paymentMethod: string;
+  normalizedMethod: string;
+  pabiloStatus: string;
+  paymentReference: string | null;
+  pabiloTransactionId: string | null;
+  hasProof: boolean;
+  paymentDate: string | null;
+  invoiceNumber: string | null;
+  createdAt: string | null;
+}
+
 export interface DashboardMetrics {
   // 1. Tasa de Asistencia vs. Inscripción (No-show rate)
   attendanceRate: {
@@ -256,13 +359,28 @@ export interface DashboardMetrics {
     recurringWithoutPurchasesPercent: number; // Asistentes recurrentes que NO han comprado en tienda
   };
 
-  // 4. Estado de Pagos
+  // 4. Estado de Pagos (Conciliación Real Pabilo vs Manual)
   paymentStatus: {
-    totalBilledExpected: number;
+    totalBilledExpected: number; // Total cobrable activo (cobrados + pendientes activos)
+    totalCollected: number; // Total recaudado real (Pabilo + Manual)
     totalCollectedPabilo: number; // Validados automáticamente por Pabilo
-    totalCollectedManual: number; // Validados manualmente (efectivo/transferencia)
-    totalPending: number; // Montos pendientes por cobrar
-    pabiloApprovedCount: number;
-    pendingCount: number;
+    totalCollectedManual: number; // Validados manualmente (Binance manual, Zelle, Efectivo, Pago Móvil, Transferencia)
+    totalPending: number; // Montos pendientes activos por cobrar (solo cursos pagos, excluyendo Cancelado/No Asistió)
+    totalPaidCount: number; // Total de pagos aprobados (pabiloApprovedCount + manualApprovedCount)
+    pabiloApprovedCount: number; // Cantidad real de pagos validados por Pabilo
+    manualApprovedCount: number; // Cantidad real de pagos validados manualmente
+    pendingCount: number; // Cantidad real de inscritos en cursos pagos con cobro pendiente activo
+    pendingWithProofCount: number; // Pendientes que ya subieron comprobante para revisión
+    pendingWithoutProofCount: number; // Pendientes sin comprobante aún (ej. efectivo en tienda)
+    unpaidExcludedCount: number; // No Asistió / Cancelado sin pago en cursos pagos (no cobrable)
+    unpaidExcludedAmount: number; // Monto teórico de No Asistió / Cancelado sin pago
+    courtesyCount: number; // Becas / cortesías $0 en cursos pagos
+    freeRegistrationsCount: number; // Inscripciones en cursos gratuitos ($0) excluidas del cobro
+    paidCourseRegistrationsCount: number; // Total de inscripciones en cursos pagos
+    methodBreakdown: PaymentMethodBreakdownItem[];
+    courseBreakdown: CoursePaymentSummary[];
+    participantRecords?: PaymentAuditRecord[];
   };
+
+  generatedAt?: string;
 }

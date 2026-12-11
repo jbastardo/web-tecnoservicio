@@ -154,7 +154,28 @@ function loadInitialData(): DatasetPayload {
   return initial;
 }
 
-const activeDataset = loadInitialData();
+const globalForStorage = globalThis as typeof globalThis & {
+  __onprotecActiveDataset?: DatasetPayload;
+  __onprotecLastLoadedMtimeMs?: number;
+};
+
+function getFileMtimeMs(filePath: string): number {
+  try {
+    if (fs.existsSync(filePath)) {
+      return fs.statSync(filePath).mtimeMs || 0;
+    }
+  } catch {
+    // ignore
+  }
+  return 0;
+}
+
+if (!globalForStorage.__onprotecActiveDataset) {
+  globalForStorage.__onprotecActiveDataset = loadInitialData();
+  globalForStorage.__onprotecLastLoadedMtimeMs = getFileMtimeMs(getStorageFilePath());
+}
+
+const activeDataset = globalForStorage.__onprotecActiveDataset;
 
 export const initialTrainings: Training[] = activeDataset.trainings;
 export const initialParticipants: Participant[] = activeDataset.participants;
@@ -162,6 +183,44 @@ export const initialRegistrations: Registration[] = activeDataset.registrations;
 export const initialSurveys: Survey[] = activeDataset.surveys;
 export const initialAdminUsers: AdminUser[] = activeDataset.adminUsers;
 export const initialAuditLogs: AuditLogEntry[] = activeDataset.auditLogs || [];
+
+/**
+ * Sincroniza en caliente los arreglos en memoria si el archivo persistente en disco
+ * fue actualizado por otro worker o proceso externo, garantizando cifras 100% reales.
+ */
+export function syncDatasetFromDiskIfNewer(): boolean {
+  try {
+    const targetPath = getStorageFilePath();
+    const diskMtime = getFileMtimeMs(targetPath);
+    const loadedMtime = globalForStorage.__onprotecLastLoadedMtimeMs || 0;
+    if (!diskMtime || diskMtime <= loadedMtime) {
+      return false;
+    }
+
+    const raw = fs.readFileSync(targetPath, "utf-8");
+    const parsed = JSON.parse(raw);
+    if (!parsed || !Array.isArray(parsed.trainings)) {
+      return false;
+    }
+
+    initialTrainings.splice(0, initialTrainings.length, ...(parsed.trainings || []));
+    initialParticipants.splice(0, initialParticipants.length, ...(parsed.participants || []));
+    initialRegistrations.splice(0, initialRegistrations.length, ...(parsed.registrations || []));
+    initialSurveys.splice(0, initialSurveys.length, ...(parsed.surveys || []));
+    if (Array.isArray(parsed.adminUsers) && parsed.adminUsers.length > 0) {
+      initialAdminUsers.splice(0, initialAdminUsers.length, ...parsed.adminUsers);
+    }
+    if (Array.isArray(parsed.auditLogs)) {
+      initialAuditLogs.splice(0, initialAuditLogs.length, ...parsed.auditLogs);
+    }
+    activeDataset.lastSavedAt = parsed.lastSavedAt || new Date().toISOString();
+    globalForStorage.__onprotecLastLoadedMtimeMs = diskMtime;
+    return true;
+  } catch (err: any) {
+    console.warn("[serverStorage] Advertencia sincronizando desde disco:", err?.message || err);
+    return false;
+  }
+}
 
 export function appendAuditLog(
   entry: Omit<AuditLogEntry, "id" | "timestamp">
@@ -287,10 +346,15 @@ export async function savePersistentDataset(
     fs.writeFileSync(tempFile, JSON.stringify(dataToSave, null, 2), "utf-8");
     fs.renameSync(tempFile, targetPath);
     activeDataset.lastSavedAt = dataToSave.lastSavedAt;
+    globalForStorage.__onprotecLastLoadedMtimeMs = getFileMtimeMs(targetPath);
 
-    // En desarrollo local, mantener sincronizado src/lib/realFormsData.json si la ruta activa es distinta
+    // En desarrollo local (sin DATA_DIR explícito), mantener sincronizado src/lib/realFormsData.json si la ruta activa es distinta
     const localSrcPath = path.join(process.cwd(), "src", "lib", "realFormsData.json");
-    if (path.resolve(targetPath) !== path.resolve(localSrcPath) && fs.existsSync(path.dirname(localSrcPath))) {
+    if (
+      !process.env.DATA_DIR &&
+      path.resolve(targetPath) !== path.resolve(localSrcPath) &&
+      fs.existsSync(path.dirname(localSrcPath))
+    ) {
       try {
         fs.writeFileSync(localSrcPath, JSON.stringify(dataToSave, null, 2), "utf-8");
       } catch (_) {}

@@ -8,10 +8,10 @@ import {
   persistDataset,
   appendAuditLog,
 } from "@/lib/serverStorage";
-import { requireAdmin } from "@/lib/adminAuth";
+import { requireAdmin, getAuthenticatedAdmin } from "@/lib/adminAuth";
 import { qrService } from "@/services/qrService";
 
-function enrichTraining(t: any) {
+function enrichTraining(t: any, includeMaterials = false) {
   const isPaid = Number(t.price) > 0 || t.isFree === false;
   const isFree = !isPaid;
   // Regla OnProtec: Cursos cobrados tienen aforo estricto de 18. Cursos gratuitos permiten hasta 40 pre-inscripciones para reconfirmar 18 físicos.
@@ -39,8 +39,13 @@ function enrichTraining(t: any) {
       ? courseSurveys.reduce((acc, s) => acc + (Number(s.recommendationScore) || 10), 0) / surveyCount
       : 0;
 
+  const materialsList = Array.isArray(t.materials) ? t.materials : [];
+  const { materials: _hiddenMaterials, ...rest } = t;
+
   return {
-    ...t,
+    ...rest,
+    ...(includeMaterials ? { materials: materialsList } : {}),
+    materialsCount: materialsList.length,
     isFree,
     maxCapacity: maxCap,
     physicalRoomCapacity: 18,
@@ -77,6 +82,8 @@ export async function GET(request: Request) {
     const { searchParams } = new URL(request.url);
     const idParam = searchParams.get("id");
     const order = searchParams.get("order") || "desc";
+    const admin = await getAuthenticatedAdmin();
+    const isAdmin = Boolean(admin);
 
     if (idParam) {
       const found = initialTrainings.find(
@@ -88,10 +95,10 @@ export async function GET(request: Request) {
           { status: 404 }
         );
       }
-      return NextResponse.json({ success: true, data: enrichTraining(found) });
+      return NextResponse.json({ success: true, data: enrichTraining(found, isAdmin) });
     }
 
-    const trainingsWithStats = initialTrainings.map(enrichTraining);
+    const trainingsWithStats = initialTrainings.map((t) => enrichTraining(t, isAdmin));
 
     trainingsWithStats.sort((a, b) => {
       const hasOrderA = typeof a.displayOrder === "number" && Number.isFinite(a.displayOrder);
@@ -208,6 +215,7 @@ export async function POST(request: Request) {
       formQuestionsTitle: formQuestionsTitle || "Preguntas Específicas del Curso",
       formQuestionsDescription: formQuestionsDescription || null,
       paymentMethods: Array.isArray(paymentMethods) ? paymentMethods : [],
+      materials: Array.isArray(body.materials) ? body.materials : [],
       registrationOpen: registrationOpen !== undefined ? Boolean(registrationOpen) : true,
       ...(typeof displayOrder === "number" && Number.isFinite(displayOrder)
         ? { displayOrder }
@@ -220,7 +228,7 @@ export async function POST(request: Request) {
     await persistDataset();
 
     return NextResponse.json(
-      { success: true, data: enrichTraining(newTraining) },
+      { success: true, data: enrichTraining(newTraining, true) },
       { status: 201 }
     );
   } catch (error: any) {
@@ -259,7 +267,7 @@ export async function PUT(request: Request) {
 
       return NextResponse.json({
         success: true,
-        data: initialTrainings.map(enrichTraining),
+        data: initialTrainings.map((t) => enrichTraining(t, true)),
       });
     }
 
@@ -339,6 +347,7 @@ export async function PUT(request: Request) {
       ...(body.surveyQuestions !== undefined && {
         surveyQuestions: body.surveyQuestions,
       }),
+      ...(body.materials !== undefined && { materials: body.materials }),
       surveyUrl,
       surveyQrCode,
       updatedAt: new Date().toISOString(),
@@ -355,7 +364,7 @@ export async function PUT(request: Request) {
 
     await persistDataset();
 
-    return NextResponse.json({ success: true, data: enrichTraining(updated) });
+    return NextResponse.json({ success: true, data: enrichTraining(updated, true) });
   } catch (error: any) {
     return NextResponse.json({ success: false, error: error.message }, { status: 500 });
   }
