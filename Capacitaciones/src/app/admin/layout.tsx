@@ -29,12 +29,17 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
   const [authUser, setAuthUser] = useState<any | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
 
-  // Estado formulario Login
+  // Estado formulario Login + 2FA TOTP
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [loginError, setLoginError] = useState("");
   const [loggingIn, setLoggingIn] = useState(false);
+  const [loginStep, setLoginStep] = useState<"LOGIN" | "2FA_SETUP" | "2FA_VERIFY">("LOGIN");
+  const [totpSecret, setTotpSecret] = useState("");
+  const [otpauthUri, setOtpauthUri] = useState("");
+  const [otpCode, setOtpCode] = useState("");
+  const [copiedSecret, setCopiedSecret] = useState(false);
 
   useEffect(() => {
     // Verificar sesión local y cookie del servidor
@@ -78,7 +83,15 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
         body: JSON.stringify({ identifier, password }),
       });
       const data = await res.json();
-      if (data.success && data.user) {
+      if (data.success && data.require2faSetup) {
+        setTotpSecret(data.secret || "");
+        setOtpauthUri(data.otpauthUri || "");
+        setOtpCode("");
+        setLoginStep("2FA_SETUP");
+      } else if (data.success && data.require2faVerify) {
+        setOtpCode("");
+        setLoginStep("2FA_VERIFY");
+      } else if (data.success && data.user) {
         setAuthUser(data.user);
         try {
           localStorage.setItem("onprotec_admin_user", JSON.stringify(data.user));
@@ -88,6 +101,38 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
       }
     } catch (err: any) {
       setLoginError("Error de conexión al verificar credenciales.");
+    } finally {
+      setLoggingIn(false);
+    }
+  };
+
+  const handleVerify2fa = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = otpCode.replace(/\D/g, "");
+    if (clean.length !== 6) {
+      setLoginError("Ingresa el código de 6 dígitos de tu app autenticadora.");
+      return;
+    }
+    setLoggingIn(true);
+    setLoginError("");
+    try {
+      const res = await fetch("/api/auth", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "verify_2fa", code: clean }),
+      });
+      const data = await res.json();
+      if (data.success && data.user) {
+        setAuthUser(data.user);
+        setLoginStep("LOGIN");
+        try {
+          localStorage.setItem("onprotec_admin_user", JSON.stringify(data.user));
+        } catch {}
+      } else {
+        setLoginError(data.error || "Código 2FA inválido.");
+      }
+    } catch {
+      setLoginError("Error de conexión al verificar el código 2FA.");
     } finally {
       setLoggingIn(false);
     }
@@ -179,10 +224,8 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
                 <li className="flex items-start gap-2">
                   <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 flex-shrink-0 mt-0.5" />
                   <span>
-                    <strong>Usuario Master Principal:</strong>{" "}
-                    <code className="text-[#0e5cd7] dark:text-cyan-300 bg-slate-100 dark:bg-slate-950 px-1.5 py-0.5 rounded font-bold">
-                      juan@onprotec.com
-                    </code>
+                    <strong>Autenticación en 2 Pasos (2FA TOTP):</strong> obligatoria con Google
+                    Authenticator o Authy para todas las cuentas administrativas.
                   </span>
                 </li>
                 <li className="flex items-start gap-2">
@@ -210,10 +253,14 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
                 </div>
                 <div>
                   <h2 className="text-lg font-extrabold text-[#2a285c] dark:text-white">
-                    Iniciar Sesión Administrativa
+                    {loginStep === "LOGIN" && "Iniciar Sesión Administrativa"}
+                    {loginStep === "2FA_SETUP" && "Configurar Autenticación 2FA"}
+                    {loginStep === "2FA_VERIFY" && "Verificación en 2 Pasos (2FA)"}
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Ingrese su usuario o correo corporativo y su contraseña
+                    {loginStep === "LOGIN" && "Ingrese su usuario o correo corporativo y su contraseña"}
+                    {loginStep === "2FA_SETUP" && "Escanea el QR con Google Authenticator o Authy e ingresa el código"}
+                    {loginStep === "2FA_VERIFY" && "Ingresa el código de 6 dígitos de tu app autenticadora"}
                   </p>
                 </div>
               </div>
@@ -228,6 +275,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
                 </div>
               )}
 
+              {loginStep === "LOGIN" && (
               <form onSubmit={handleLogin} className="space-y-4">
                 <div>
                   <label
@@ -245,7 +293,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
                     autoCorrect="off"
                     autoCapitalize="none"
                     spellCheck={false}
-                    placeholder="juan@onprotec.com o usuario corporativo"
+                    placeholder="usuario@onprotec.com"
                     value={identifier}
                     onChange={(e) => setIdentifier(e.target.value)}
                     className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-4 py-2.5 text-sm text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-[#f4730a]"
@@ -292,6 +340,117 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
                   <span>{loggingIn ? "Verificando credenciales..." : "Ingresar al Panel de Control"}</span>
                 </button>
               </form>
+              )}
+
+              {loginStep === "2FA_SETUP" && (
+              <form onSubmit={handleVerify2fa} className="space-y-4">
+                {otpauthUri && (
+                  <div className="flex justify-center p-3 rounded-xl border border-slate-200 bg-white">
+                    <img
+                      src={`https://api.qrserver.com/v1/create-qr-code/?size=190x190&data=${encodeURIComponent(otpauthUri)}`}
+                      alt="QR 2FA Google Authenticator"
+                      className="w-44 h-44"
+                    />
+                  </div>
+                )}
+                {totpSecret && (
+                  <div>
+                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">
+                      Clave manual (Google Authenticator / Authy)
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <code className="flex-1 px-3 py-2 rounded-lg bg-slate-100 dark:bg-slate-950 font-mono text-xs break-all select-all">
+                        {totpSecret}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(totpSecret);
+                            setCopiedSecret(true);
+                            setTimeout(() => setCopiedSecret(false), 2000);
+                          } catch {}
+                        }}
+                        className="px-3 py-2 text-xs font-bold rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800"
+                      >
+                        {copiedSecret ? "Copiado" : "Copiar"}
+                      </button>
+                    </div>
+                  </div>
+                )}
+                <div>
+                  <label htmlFor="admin-otp-setup" className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Código de 6 dígitos *
+                  </label>
+                  <input
+                    id="admin-otp-setup"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    autoFocus
+                    maxLength={6}
+                    required
+                    placeholder="000000"
+                    value={otpCode}
+                    onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ""))}
+                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-4 py-3 text-center font-mono text-2xl tracking-widest text-slate-900 dark:text-white focus:outline-none focus:border-[#f4730a]"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={loggingIn || otpCode.length < 6}
+                  className="onprotec-btn-primary w-full bg-gradient-to-r from-[#2a285c] to-[#f4730a] hover:opacity-95 text-white font-bold py-3 px-4 rounded-xl shadow-lg transition flex items-center justify-center gap-2 text-sm disabled:opacity-50 cursor-pointer keep-white"
+                >
+                  <KeyRound className="w-4 h-4" />
+                  <span>{loggingIn ? "Verificando..." : "Activar 2FA e Ingresar"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setLoginStep("LOGIN"); setLoginError(""); }}
+                  className="w-full text-xs font-semibold text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 py-1.5"
+                >
+                  Volver
+                </button>
+              </form>
+              )}
+
+              {loginStep === "2FA_VERIFY" && (
+              <form onSubmit={handleVerify2fa} className="space-y-4">
+                <div>
+                  <label htmlFor="admin-otp-verify" className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Código de Seguridad (6 dígitos) *
+                  </label>
+                  <input
+                    id="admin-otp-verify"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    autoFocus
+                    maxLength={6}
+                    required
+                    placeholder="000000"
+                    value={otpCode}
+                    onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ""))}
+                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-xl px-4 py-3 text-center font-mono text-2xl tracking-widest text-slate-900 dark:text-white focus:outline-none focus:border-[#f4730a]"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={loggingIn || otpCode.length < 6}
+                  className="onprotec-btn-primary w-full bg-gradient-to-r from-[#2a285c] to-[#f4730a] hover:opacity-95 text-white font-bold py-3 px-4 rounded-xl shadow-lg transition flex items-center justify-center gap-2 text-sm disabled:opacity-50 cursor-pointer keep-white"
+                >
+                  <KeyRound className="w-4 h-4" />
+                  <span>{loggingIn ? "Verificando..." : "Verificar Código 2FA"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setLoginStep("LOGIN"); setLoginError(""); }}
+                  className="w-full text-xs font-semibold text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 py-1.5"
+                >
+                  Volver
+                </button>
+              </form>
+              )}
 
               <div className="mt-6 pt-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
                 <span className="flex items-center gap-1">
